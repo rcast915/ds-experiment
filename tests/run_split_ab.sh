@@ -71,7 +71,8 @@ if [[ "${DS_AB_NCU:-0}" == 1 ]]; then
 fi
 
 # DS_AB_FUSELOG=1: compile Black-Scholes (16M) with each pass with XLA's
-# fusion passes logging at VLOG 2, and summarize why producer/consumer pairs
+# fusion passes logging at VLOG ${DS_AB_VLOG:-2} (5 shows the cost model's
+# per-candidate decisions; much larger log), and summarize why producer/consumer pairs
 # were not fused (the reasons that split the program into several kernels).
 if [[ "${DS_AB_FUSELOG:-0}" == 1 ]]; then
     DIR="results/split_fuselog_$LABEL"; rm -rf "$DIR"; mkdir -p "$DIR"
@@ -80,7 +81,7 @@ if [[ "${DS_AB_FUSELOG:-0}" == 1 ]]; then
         mkdir -p "$DIR/$v/dump"
         PJRT_NAMES_AND_LIBRARY_PATHS="$PJRT" XLA_FLAGS="--xla_dump_to=$DIR/$v/dump" \
         TF_CPP_MIN_LOG_LEVEL=0 TF_CPP_MAX_VLOG_LEVEL=0 \
-        TF_CPP_VMODULE=priority_fusion=2,multi_output_fusion=2,fusion_merger=2,gpu_fusible=2,horizontal_loop_fusion=2,fusion_block_level_rewriter=2 \
+        TF_CPP_VMODULE=priority_fusion=${DS_AB_VLOG:-2},multi_output_fusion=${DS_AB_VLOG:-2},fusion_merger=${DS_AB_VLOG:-2},gpu_fusible=${DS_AB_VLOG:-2},horizontal_loop_fusion=${DS_AB_VLOG:-2},fusion_block_level_rewriter=${DS_AB_VLOG:-2},gpu_performance_model=${DS_AB_VLOG:-2},gpu_performance_model_base=${DS_AB_VLOG:-2} \
         python3 -c "
 import sys; sys.path.insert(0, 'tests'); import bench_blackscholes as bs
 bs.WARMUP_REPS, bs.BENCH_REPS = 0, 1
@@ -97,9 +98,12 @@ print('$v:', r.stdout.strip().splitlines()[-1][:120] if r.stdout.strip() else 'n
             log="$DIR/$v/vlog.txt"
             echo; echo "=== $v: $(wc -l < "$log") log lines"
             echo "--- fusion log lines mentioning a refusal, names stripped, counted:"
-            grep -iE "not fus|can.t fus|cannot fus|won.t fus|reject|refus|explain|too (big|large|many)|would (duplicate|exceed)" "$log" \
-                | sed -E 's/^[IWE][0-9]{4} [0-9:.]+ +[0-9]+ //; s/%?[A-Za-z_][A-Za-z0-9_.-]*\.[0-9]+/<op>/g; s/[0-9]+/N/g' \
-                | sort | uniq -c | sort -rn | head -40
+            # Everything except the success messages (and the per-op unroll
+            # factors), names and numbers stripped, by message type.
+            grep -vE "\] Fusing |created new fusion|Unroll factor|^WARNING" "$log" \
+                | grep -E "^[IWE][0-9]{4} " \
+                | sed -E 's/^[IWE][0-9]{4} [0-9:.]+ +[0-9]+ //; s/%?[A-Za-z_][A-Za-z0-9_.-]*\.[0-9]+/<op>/g; s/[0-9]+(\.[0-9]+)?/N/g' \
+                | cut -c1-200 | sort | uniq -c | sort -rn | head -60
             echo "--- ENTRY of the Black-Scholes module (kernel and get-tuple-element lines):"
             hlo=$(ls -S "$DIR/$v/dump"/*after_optimizations.txt 2>/dev/null | head -1)
             [[ -n "$hlo" ]] && sed -n '/^ENTRY/,/^}/p' "$hlo" | grep -vE " parameter\(| constant\(" | cut -c1-300
