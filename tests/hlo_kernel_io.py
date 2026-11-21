@@ -60,6 +60,26 @@ def split_top(s):
     return parts
 
 
+def tuple_elements(type_text):
+    """Element types of a tuple type; [type_text] for a plain array type."""
+    t = re.sub(r"/\*.*?\*/", "", type_text).strip()
+    if not t.startswith("("):
+        return [t]
+    return split_top(t[1:matching(t, 0)])
+
+
+def operand_type(name, types):
+    """Type of an operand; `fusion#k` is element k of fusion's tuple output."""
+    if name in types:
+        return types[name]
+    base, _, k = name.partition("#")
+    if k.isdigit() and base in types:
+        elems = tuple_elements(types[base])
+        if int(k) < len(elems):
+            return elems[int(k)]
+    return "?"
+
+
 def parse_instr(line):
     """(name, type_text, opcode, [operand names], rest) or None."""
     m = re.match(r"\s*(?:ROOT\s+)?%?([\w.\-]+)\s*=\s*(.*)$", line)
@@ -77,7 +97,8 @@ def parse_instr(line):
     opcode = m.group(1)
     open_i = m.end() - 1
     close_i = matching(rhs, open_i)
-    operands = [p.split()[-1].lstrip("%") for p in split_top(rhs[open_i + 1:close_i]) if p]
+    args = re.sub(r"/\*.*?\*/", "", rhs[open_i + 1:close_i])   # XLA's /*index=N*/ markers
+    operands = [p.split()[-1].lstrip("%") for p in split_top(args) if p.strip()]
     return name, type_text, opcode, operands, rhs[close_i + 1:]
 
 
@@ -120,14 +141,14 @@ def main(path):
     produced = {k[0] for k in kernels}
     total = 0.0
     for i, (name, opcode, kind, out_type, operands) in enumerate(kernels, 1):
-        ins = [(o, types.get(o, "?")) for o in operands]
+        ins = [(o, operand_type(o, types)) for o in operands]
         in_b = sum(nbytes(t) for _, t in ins) / n_ref
         out_b = nbytes(out_type) / n_ref
         total += in_b + out_b
         print(f"  [{i}] {name} ({opcode} {kind})  reads {in_b:.1f} B, writes {out_b:.1f} B per element")
         for o, t in ins:
             if nbytes(t) >= n_ref:   # skip scalars and small tables
-                src = "kernel output" if o in produced else "input"
+                src = "kernel output" if o.partition("#")[0] in produced else "input"
                 print(f"        in : {t:<40} {o}  ({src})")
         for dt, n in arrays(out_type):
             if n >= n_ref:
