@@ -21,11 +21,13 @@ cp "$BUILD/mlir-ds-opt" "$BUILD/mlir-ds-opt.mask"
 
 # Old pass: same tree with DsTransformPass.cpp from before 54f461b.
 rm -rf "$OLD_SRC"; mkdir -p "$OLD_SRC"
-cp stablehlo_pass/CMakeLists.txt stablehlo_pass/*.cpp stablehlo_pass/*.h "$OLD_SRC"/ 2>/dev/null
+cp stablehlo_pass/CMakeLists.txt stablehlo_pass/*.cpp "$OLD_SRC"/
+cp -r stablehlo_pass/libmds "$OLD_SRC"/      # headers DsTransformPass.cpp includes
 git show 54f461b^:stablehlo_pass/DsTransformPass.cpp > "$OLD_SRC/DsTransformPass.cpp" \
     || { echo "cannot read old DsTransformPass.cpp from git"; exit 1; }
-cmake -GNinja -S "$OLD_SRC" -B "$OLD_SRC/build" -DCMAKE_CXX_FLAGS="-fno-rtti" > /dev/null \
-    && ninja -C "$OLD_SRC/build" > /dev/null || { echo "build (veltkamp) failed"; exit 1; }
+cmake -GNinja -S "$OLD_SRC" -B "$OLD_SRC/build" -DCMAKE_CXX_FLAGS="-fno-rtti" > "$OLD_SRC/build.log" 2>&1 \
+    && ninja -C "$OLD_SRC/build" mlir-ds-opt >> "$OLD_SRC/build.log" 2>&1 \
+    || { echo "build (veltkamp) failed:"; tail -30 "$OLD_SRC/build.log"; exit 1; }
 cp "$OLD_SRC/build/mlir-ds-opt" "$BUILD/mlir-ds-opt.veltkamp"
 grep -c 4097 "$OLD_SRC/DsTransformPass.cpp" > /dev/null || echo "WARNING: old source has no 4097 constant"
 
