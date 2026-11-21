@@ -7,7 +7,8 @@
 #   DS_JOB_SCRIPT=tests/run_split_ab.sh setsid nohup bash submit_blackwell.sh \
 #       > logs/output/ab_$(hostname -s).out 2>&1 < /dev/null &                   # Stravinsky
 # DS_AB_HLO=1 compares the optimized HLO (kernels, fusions) instead of timing;
-# DS_AB_NCU=1 profiles both in Nsight Compute (registers, spills, instructions).
+# DS_AB_NCU=1 profiles both in Nsight Compute (registers, spills, instructions);
+# DS_AB_FUSELOG=1 logs why XLA's fusion passes did not merge kernels.
 set -uo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 LABEL="${1:-manual}"
@@ -64,6 +65,44 @@ if [[ "${DS_AB_NCU:-0}" == 1 ]]; then
             awk '/^  [^ ].*\([0-9]+, [0-9]+, [0-9]+\)x\(/ { keep = ($0 !~ /\(1, 1, 1\)x\(1, 1, 1\)/); if (keep) print }
                  keep && /(registers_per_thread|occupancy_limit_registers|block_size|warps_active|inst_executed|mem_local_op|dram__bytes|time_duration)/ { print }' \
                 "$DIR/ncu_${v}_16777216.txt"
+        done
+    } | tee "$DIR/summary.txt"
+    exit 0
+fi
+
+# DS_AB_FUSELOG=1: compile Black-Scholes (16M) with each pass with XLA's
+# fusion passes logging at VLOG 2, and summarize why producer/consumer pairs
+# were not fused (the reasons that split the program into several kernels).
+if [[ "${DS_AB_FUSELOG:-0}" == 1 ]]; then
+    DIR="results/split_fuselog_$LABEL"; rm -rf "$DIR"; mkdir -p "$DIR"
+    for v in veltkamp mask; do
+        cp "$BUILD/mlir-ds-opt.$v" "$BUILD/mlir-ds-opt"
+        mkdir -p "$DIR/$v/dump"
+        PJRT_NAMES_AND_LIBRARY_PATHS="$PJRT" XLA_FLAGS="--xla_dump_to=$DIR/$v/dump" \
+        TF_CPP_MIN_LOG_LEVEL=0 TF_CPP_MAX_VLOG_LEVEL=0 \
+        TF_CPP_VMODULE=priority_fusion=2,multi_output_fusion=2,fusion_merger=2,gpu_fusible=2,horizontal_loop_fusion=2,fusion_block_level_rewriter=2 \
+        python3 -c "
+import sys; sys.path.insert(0, 'tests'); import bench_blackscholes as bs
+bs.WARMUP_REPS, bs.BENCH_REPS = 0, 1
+import os, subprocess
+code = bs._BENCH_CODE
+r = subprocess.run([sys.executable, '-c', code, '16777216', '0', '1', 'float64'],
+                   env=dict(os.environ, JAX_ENABLE_X64='1'), capture_output=True, text=True)
+open('$DIR/$v/vlog.txt', 'w').write(r.stderr)
+print('$v:', r.stdout.strip().splitlines()[-1][:120] if r.stdout.strip() else 'no output')"
+    done
+    {
+        echo "commit: $(git rev-parse --short HEAD)"
+        for v in veltkamp mask; do
+            log="$DIR/$v/vlog.txt"
+            echo; echo "=== $v: $(wc -l < "$log") log lines"
+            echo "--- fusion log lines mentioning a refusal, names stripped, counted:"
+            grep -iE "not fus|can.t fus|cannot fus|won.t fus|reject|refus|explain|too (big|large|many)|would (duplicate|exceed)" "$log" \
+                | sed -E 's/^[IWE][0-9]{4} [0-9:.]+ +[0-9]+ //; s/%?[A-Za-z_][A-Za-z0-9_.-]*\.[0-9]+/<op>/g; s/[0-9]+/N/g' \
+                | sort | uniq -c | sort -rn | head -40
+            echo "--- ENTRY of the Black-Scholes module (kernel and get-tuple-element lines):"
+            hlo=$(ls -S "$DIR/$v/dump"/*after_optimizations.txt 2>/dev/null | head -1)
+            [[ -n "$hlo" ]] && sed -n '/^ENTRY/,/^}/p' "$hlo" | grep -vE " parameter\(| constant\(" | cut -c1-300
         done
     } | tee "$DIR/summary.txt"
     exit 0
