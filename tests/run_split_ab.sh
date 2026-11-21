@@ -6,7 +6,8 @@
 #   DS_JOB_SCRIPT=tests/run_split_ab.sh sbatch ... submit_apptainer.sh           # punakha
 #   DS_JOB_SCRIPT=tests/run_split_ab.sh setsid nohup bash submit_blackwell.sh \
 #       > logs/output/ab_$(hostname -s).out 2>&1 < /dev/null &                   # Stravinsky
-# DS_AB_HLO=1 compares the optimized HLO (kernels, fusions) instead of timing.
+# DS_AB_HLO=1 compares the optimized HLO (kernels, fusions) instead of timing;
+# DS_AB_NCU=1 profiles both in Nsight Compute (registers, spills, instructions).
 set -uo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 LABEL="${1:-manual}"
@@ -34,6 +35,39 @@ grep -c 4097 "$OLD_SRC/DsTransformPass.cpp" > /dev/null || echo "WARNING: old so
 
 trap 'cp "$BUILD/mlir-ds-opt.mask" "$BUILD/mlir-ds-opt"' EXIT
 PJRT="cuda:$PWD/pjrt_plugin/build/libds_pjrt_plugin.so"
+
+# DS_AB_NCU=1: profile one Black-Scholes 16M call with each pass in Nsight
+# Compute: per-kernel time, instructions, registers, occupancy and local
+# memory (register spill) traffic.
+if [[ "${DS_AB_NCU:-0}" == 1 ]]; then
+    NCU="$(command -v ncu || ls /usr/local/cuda/bin/ncu /opt/nvidia/nsight-compute/*/ncu 2>/dev/null | head -1)"
+    [[ -x "$NCU" ]] || { echo "ncu not found in the container"; exit 1; }
+    DIR="results/split_ncu_$LABEL"; rm -rf "$DIR"; mkdir -p "$DIR"
+    METRICS=launch__registers_per_thread,launch__occupancy_limit_registers,launch__block_size
+    METRICS+=,sm__warps_active.avg.pct_of_peak_sustained_active,smsp__inst_executed.sum
+    METRICS+=,l1tex__t_bytes_pipe_lsu_mem_local_op_ld.sum,l1tex__t_bytes_pipe_lsu_mem_local_op_st.sum
+    METRICS+=,dram__bytes_read.sum,dram__bytes_write.sum,gpu__time_duration.sum
+    for v in veltkamp mask; do
+        cp "$BUILD/mlir-ds-opt.$v" "$BUILD/mlir-ds-opt"
+        PJRT_NAMES_AND_LIBRARY_PATHS="$PJRT" JAX_ENABLE_X64=1 "$NCU" --profile-from-start off \
+            --target-processes all --section SpeedOfLight --section LaunchStats --section Occupancy \
+            --metrics "$METRICS" python3 tests/profile_blackscholes.py 16777216 1 \
+            > "$DIR/ncu_${v}_16777216.txt" 2>&1
+        grep -q ERR_NVGPUCTRPERM "$DIR/ncu_${v}_16777216.txt" \
+            && { echo "ncu refused: GPU performance counters are restricted on this node"; exit 1; }
+    done
+    {
+        echo "commit: $(git rev-parse --short HEAD)"
+        python3 tests/summarize_ncu.py "$DIR"
+        for v in veltkamp mask; do
+            echo; echo "=== $v: kernels with more than one block (name, then metrics)"
+            awk '/^  [^ ].*\([0-9]+, [0-9]+, [0-9]+\)x\(/ { keep = ($0 !~ /\(1, 1, 1\)x\(1, 1, 1\)/); if (keep) print }
+                 keep && /(registers_per_thread|occupancy_limit_registers|block_size|warps_active|inst_executed|mem_local_op|dram__bytes|time_duration)/ { print }' \
+                "$DIR/ncu_${v}_16777216.txt"
+        done
+    } | tee "$DIR/summary.txt"
+    exit 0
+fi
 
 # DS_AB_HLO=1: instead of timing, compile Black-Scholes (16M) with each pass
 # and compare what XLA made of it: kernel count, fusion kinds, op counts.
