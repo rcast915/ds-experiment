@@ -516,6 +516,29 @@ XLA is 10–13% faster than cuBLAS DGEMM here, the same direction as on L40S (12
 
 Kernel tiling: fixed BM=BN=64, BK=8, 4×4 per thread, 256 threads (`ds_gemm_kernel.cuh:17-19`), no per-architecture variants; not tuned for any GPU.
 
+### 19. Mask split replaces Veltkamp in two_prod (commit `54f461b`, 2026-11-21)
+
+**Bug:** the Veltkamp split computes `c = 4097·a`, which overflows f32 for |a| > FLT_MAX/4097 ≈ 8.3e34 (≈ 2^116). DS multiply and divide then returned Inf/NaN for operands near the top of the f32 range, although the exact result was finite. A Veltkamp `hi` can also round up, so `a_hi·b_hi` could overflow when `a·b` was just below FLT_MAX.
+
+**Fix (`emitSplit`):** `hi = bitcast_f32(bitcast_i32(a) & 0xFFFFF000)`, `lo = a - hi` (exact). No multiply, so nothing overflows; both halves have ≤12 significant bits, so every partial product in two_prod is exact (FMA contraction cannot change the result either). `|a_hi| ≤ |a|`, so `|a_hi·b_hi| ≤ |a·b|`. `tests/ds_ref.py` uses the same split.
+
+**Test:** `tests/test_ds_range.py` (20000 random cases per set): mul with |a| in [2^110, 2^127] (both operand orders) and |a·b| in [FLT_MAX/4, FLT_MAX]; div with large dividend, quotient in [2^90, 2^120], and |b| in [2^117, 2^127]. Section 1 also checks that the old split of 1e35 is non-finite (regression guard). Short GPU job: `tests/run_range_check.sh` (rebuild pass, range test + per-op accuracy tests, normal and `DS_RETURN_PAIRS=1`). Pair-mode note: the pass returns `(hi, lo)` only when the *same* SSA value is returned twice; `(a*b, a*b)` traces to two ops and comes back `(hi, hi)`.
+
+**Results, H100 (punakha job 64801) and RTX PRO 6000 Blackwell (Stravinsky), identical to the printed digits, all passed:**
+
+| set | f32 output | pair (hi+lo) | NumPy reference |
+|---|---|---|---|
+| mul, \|a\| large | 5.94e-08 | 0 | 0 |
+| mul, swapped | 5.94e-08 | 0 | 0 |
+| mul, \|a·b\| near FLT_MAX | 5.92e-08 | 0 | 0 |
+| div, \|a\| large | 5.89e-08 | 1.49e-14 | 1.77e-15 |
+| div, quotient large | 5.91e-08 | 1.82e-14 | 1.76e-15 |
+| div, \|b\| large | 5.93e-08 | 1.92e-14 | 1.77e-15 |
+
+All cases finite; bounds 2^-23 (f32 output) and 2^-40 (pair). The DS divide on GPU is ~10× the NumPy reference. A NumPy model with each of the two f32 divides off by 1 ulp gives 2.9e-14 (only the correction divide off: 5.3e-15), so a non-correctly-rounded f32 divide in XLA's code (e.g. `div.full.f32`, ≤2 ulp) fits. To confirm from the PTX: `tests/run_div_ptx.sh` (punakha job 64806). The pass emits plain `stablehlo.divide`; if XLA lowers it inexactly, all DS divide/sqrt pair accuracies (and the paper's) are measured with that divide.
+
+Benchmarks (Black-Scholes etc.) were all measured with the Veltkamp split and need rerunning: full run on Stravinsky started 2026-11-21; H100 and L40S still to do.
+
 ### 6. Test Suite — Working ✅
 Confirmed 2026-06-19. Run from inside the container:
 ```bash
