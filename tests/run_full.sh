@@ -83,7 +83,7 @@ main() {
 
     step "tests + benchmarks: run_tests.sh --bench" bash tests/run_tests.sh --bench
 
-    for t in test_ds_divide.py test_ds_sqrt.py test_ds_exp_log.py; do
+    for t in test_ds_divide.py test_ds_sqrt.py test_ds_exp_log.py test_ds_range.py; do
         step "pair accuracy (DS_RETURN_PAIRS=1): $t" \
             env "$PJRT" DS_RETURN_PAIRS=1 python3 "tests/$t"
     done

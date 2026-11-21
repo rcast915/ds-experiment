@@ -115,8 +115,8 @@ def run_numpy_tests():
 
     # ── 1e. Subnormal inputs ──────────────────────────────────────────────────
     # Float32 subnormals: values in (0, ~1.18e-38).
-    # Veltkamp split of a subnormal a: 4097*a is normal, so the split is
-    # exact and hi=0, lo=a. two_prod(subnormal, 1.0) = (subnormal, 0).
+    # Split of a subnormal a (low 12 significand bits cleared) is exact:
+    # hi + lo == a. two_prod(subnormal, 1.0) = (subnormal, 0).
     # The DS accumulation should proceed without NaN or inf.
     sub_val = np.float32(1.5e-40)   # deep subnormal
     a_sub = np.full(100, sub_val,  dtype=np.float32)
@@ -229,7 +229,7 @@ def run_structural_tests():
           f"expected 4 dot_general ops in DS decomposition")
 
     n_mul = r.stdout.count("stablehlo.multiply")
-    check(f"multiply ops present for Veltkamp split (got {n_mul})",
+    check(f"multiply ops present for two_prod (got {n_mul})",
           n_mul > 5,
           "expected >5 multiply ops from two_prod")
 

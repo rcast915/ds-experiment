@@ -175,5 +175,5 @@ if __name__ == "__main__":
 
     print()
     print("Note: FLOPs denominator is 2N (standard dot). DS internally executes")
-    print("      ~20× more f32 ops for the Veltkamp split + two_prod/two_sum;")
+    print("      ~20× more f32 ops for the split + two_prod/two_sum;")
     print("      the overhead column shows the true wall-time cost of DS.")

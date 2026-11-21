@@ -181,20 +181,53 @@ static Value emitSplat(OpBuilder& bld, Location loc, Value ref_val, float scalar
     return bld.create<stablehlo::ConstantOp>(loc, attr);
 }
 
-// emitSplit: Veltkamp split of a into (hi, lo) using constant 4097.
-//   t  = 4097 * a
-//   hi = t - (t - a)
-//   lo = a - hi
+// Integer views of an f32 tensor, used by the split below and by exp/log.
+static RankedTensorType toI32Type(Value ref) {
+    auto ty = cast<RankedTensorType>(ref.getType());
+    return RankedTensorType::get(ty.getShape(),
+                                 IntegerType::get(ty.getContext(), 32));
+}
+
+// emitISplat: an i32 constant with every element equal to `scalar`.
+static Value emitISplat(OpBuilder& bld, Location loc, RankedTensorType i32Ty,
+                        int32_t scalar) {
+    auto attr = DenseElementsAttr::get(
+        i32Ty, APInt(32, static_cast<uint64_t>(static_cast<int64_t>(scalar)),
+                     /*isSigned=*/true));
+    return bld.create<stablehlo::ConstantOp>(loc, attr);
+}
+
+// emitSplit: split a into (hi, lo), each with at most 12 significant bits,
+// by clearing the low 12 bits of a's significand:
+//   hi = bitcast_f32(bitcast_i32(a) & 0xFFFFF000)
+//   lo = a - hi                                   (exact)
+// This replaces the Veltkamp split (t = 4097*a; hi = t - (t - a)), whose
+// first product overflows for |a| > FLT_MAX/4097 ~ 8.3e34 and turns lo, and
+// with it the product error e and the whole DS result, into NaN even when
+// the product itself is in range (1e35 * 1e-3 gave (1e32, NaN); every
+// quotient above ~8e34 gave (NaN, NaN), via divide's two_prod(b_hi, t1)).
+// The mask split has no multiply, so nothing can overflow, and it is two
+// ops instead of four. hi and lo each fit in 12 bits, so all four partial
+// products in emitTwoProd are exact and e is the exact product error
+// whenever it is representable. hi is a truncated toward zero, so
+// |a_hi*b_hi| <= |a*b| and that product cannot overflow when p does not
+// (a Veltkamp hi can round up, which overflowed for |a*b| near FLT_MAX).
+// Checked in NumPy (tests/ds_ref.py) against
+// exact f64 products: 0 inexact out of 14.8M random pairs over the whole
+// f32 range, and the same (p, e) as Veltkamp wherever Veltkamp was exact.
+// Both are inexact only where e itself is below the normal range (|a*b|
+// below ~5e-35), the documented small-end limit of double-single.
 static std::pair<Value, Value> emitSplit(OpBuilder& bld, Location loc, Value a) {
-    Value c  = emitSplat(bld, loc, a, 4097.0f);
-    Value t  = bld.create<stablehlo::MulOp>(loc, c, a);
-    Value hi = bld.create<stablehlo::SubtractOp>(loc, t,
-                   bld.create<stablehlo::SubtractOp>(loc, t, a));
+    auto i32Ty = toI32Type(a);
+    Value bits = bld.create<stablehlo::BitcastConvertOp>(loc, i32Ty, a);
+    Value hiBits = bld.create<stablehlo::AndOp>(loc, bits,
+                       emitISplat(bld, loc, i32Ty, static_cast<int32_t>(0xFFFFF000u)));
+    Value hi = bld.create<stablehlo::BitcastConvertOp>(loc, a.getType(), hiBits);
     Value lo = bld.create<stablehlo::SubtractOp>(loc, a, hi);
     return {hi, lo};
 }
 
-// two_prod(a, b) → (p, e)  using the Veltkamp split (constant 4097)
+// two_prod(a, b) → (p, e)  using the 12-bit mask split (emitSplit)
 //   p = a * b
 //   e = ((a_hi*b_hi - p) + a_hi*b_lo + a_lo*b_hi) + a_lo*b_lo
 //
@@ -319,12 +352,12 @@ static std::pair<Value, Value> emitDsMul(OpBuilder& bld, Location loc,
 // result is available, it is already rounded, so a following
 // stablehlo.subtract cannot recover the *unrounded* residual the way a
 // true single-rounding FMA instruction does. Substituting the existing
-// emitTwoProd (Veltkamp-split-based) here: it computes the same
+// emitTwoProd (split-based, see emitSplit) here: it computes the same
 // error-free product decomposition (p, e) via a mechanism StableHLO can
 // actually express, and is already relied on by emitDsMul above. This
 // project's own FMA-safety finding (README) also confirms this backend
 // does not silently contract separate multiply+subtract StableHLO ops
-// into fma.rn.f32, so there's no risk of the Veltkamp sequence being
+// into fma.rn.f32, so there's no risk of the split-product sequence being
 // "helpfully" corrupted into something resembling the library's FMA path
 // (which would round differently). Sterbenz-style subtractions are an
 // elevated-simplifier-risk sequence, same category as the TwoSum residual
@@ -488,7 +521,7 @@ static Value emitDsCompare(OpBuilder& bld, Location loc,
 // equivalent that computes the same value is used and noted at that step.
 //
 // Three library mechanisms have no direct StableHLO equivalent:
-//   - __libmds_mul_2_11 uses a hardware FMA. emitTwoProd (Veltkamp split)
+//   - __libmds_mul_2_11 uses a hardware FMA. emitTwoProd (mask split)
 //     is substituted, for the reason given in emitDsDiv's comment. Both
 //     produce the exact product error, and every product in exp/log has
 //     operands of bounded magnitude, so the split cannot overflow.
@@ -539,20 +572,6 @@ static std::pair<Value, Value> emitMul222(OpBuilder& bld, Location loc,
 }
 
 // The i32 tensor type with the same shape as a float tensor value.
-static RankedTensorType toI32Type(Value ref) {
-    auto ty = cast<RankedTensorType>(ref.getType());
-    return RankedTensorType::get(ty.getShape(),
-                                 IntegerType::get(ty.getContext(), 32));
-}
-
-// emitISplat: an i32 constant with every element equal to `scalar`.
-static Value emitISplat(OpBuilder& bld, Location loc, RankedTensorType i32Ty,
-                        int32_t scalar) {
-    auto attr = DenseElementsAttr::get(
-        i32Ty, APInt(32, static_cast<uint64_t>(static_cast<int64_t>(scalar)),
-                     /*isSigned=*/true));
-    return bld.create<stablehlo::ConstantOp>(loc, attr);
-}
 
 // __libmds_two_pow_normal: 2^k as f32, for an i32 tensor k in the normal
 // exponent range, built as the bit pattern (127 + k) << 23.

@@ -121,7 +121,7 @@ values to their DS pair `(hi, lo)`. Transformations:
 | `stablehlo.broadcast_in_dim` | DS pair cloned through the broadcast (result type updated to f32) |
 | `stablehlo.add` | `two_sum(a_hi, b_hi)` + `two_sum(a_lo, b_lo)` cascade |
 | `stablehlo.subtract` | Negate `b`, delegate to DS add |
-| `stablehlo.multiply` | `two_prod(a_hi, b_hi)` + cross terms via Veltkamp split |
+| `stablehlo.multiply` | `two_prod(a_hi, b_hi)` + cross terms; operands split into 12-bit halves by masking the low 12 significand bits (no multiply, so no overflow for large operands) |
 | `stablehlo.divide` | f32 quotient estimate, `two_prod` residual, one correction division, `fast_two_sum` (from double-single-lib's `double_binary32_div`, with its dropped residual term restored) |
 | `stablehlo.sqrt` | f32 `sqrt` estimate refined by one DS-by-scalar division (from `double_binary32_sqrt`) |
 | `stablehlo.exponential` | Argument reduction `x = k·2⁻⁸·log 2 + r`, degree-4 polynomial for `eʳ`, 256-entry table for `2^(idx/256)`, scaling by `2ⁿ` (from double-single-libm's `expds`) |
@@ -249,8 +249,10 @@ f32 error of 1.22e-04 — an **8× improvement**, consistent with DS-f32's
 effective ~48-bit mantissa.
 
 **FMA safety confirmed:** PTX inspection on H100 shows zero `fma.rn.f32`
-instructions in the Veltkamp split sequence.  Per-instruction IEEE `.rn`
-rounding prevents contraction at the PTX assembler level.
+instructions in the (then Veltkamp) split sequence.  Per-instruction IEEE `.rn`
+rounding prevents contraction at the PTX assembler level. The split is now a
+bit mask with no multiply, and every partial product in two_prod is exact, so
+a contraction could not change the result anyway.
 
 ---
 
@@ -625,9 +627,11 @@ the fusion loss may be acceptable. See `Possible Next Steps` in `handoff.md`.
 
 ### FMA safety
 
-XLA/PTXAS does not fuse the Veltkamp split sequence (`mul.rn.f32`,
+XLA/PTXAS did not fuse the former Veltkamp split sequence (`mul.rn.f32`,
 `sub.rn.f32`, `sub.rn.f32`) into `fma.rn.f32` instructions on H100
-(sm_9.0a). The `.rn` IEEE-754 round-to-nearest suffix on each PTX instruction
+(sm_9.0a). The split is now a bit mask (`and.b32`, `sub.rn.f32`) with no
+multiply, and two_prod's partial products are all exact, so contraction
+cannot change the result. The `.rn` IEEE-754 round-to-nearest suffix on each PTX instruction
 prevents contraction. Confirmed by inspecting XLA-dumped PTX — zero
 `fma.rn.f32` instructions across all kernels.
 
@@ -702,7 +706,7 @@ performs the same DS transformation at the LLVM IR level, operating on
 compiled C/C++ programs rather than JAX/StableHLO. It serves as the
 algorithmic predecessor and structural reference for `DsTransformPass.cpp`.
 The two passes share the same mathematical core (two_sum, two_prod, Veltkamp
-split) but differ in IR dialect, target, and integration mechanism.
+split; the StableHLO pass now splits by bit mask instead) but differ in IR dialect, target, and integration mechanism.
 
 See `double_single_ray/README.md` for build and usage instructions for the
 LLVM pass.

@@ -119,7 +119,7 @@ rc=0
   --bind "$PROJECT_DIR":/src/ds_experiment \
   "$SANDBOX" bash -c "
     cd /src/ds_experiment
-    bash tests/run_full.sh '$LABEL'
+    bash ${DS_JOB_SCRIPT:-tests/run_full.sh} '$LABEL'
   " || rc=$?
 bash "$PROJECT_DIR/tests/gpu_monitor.sh" stop "$MON_PIDS" "$MON_PREFIX"
 exit $rc

@@ -201,7 +201,7 @@ def run_structural_tests():
           "4-matmul DS decomposition: p=hi@hi, e1=hi@lo, e2=lo@hi, e3=lo@lo")
 
     n_mul = r.stdout.count("stablehlo.multiply")
-    check(f"(A*A)@B: multiply ops for Veltkamp split (got {n_mul})",
+    check(f"(A*A)@B: multiply ops for two_prod (got {n_mul})",
           n_mul > 5)
 
     n_add = r.stdout.count("stablehlo.add")

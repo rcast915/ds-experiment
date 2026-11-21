@@ -2,7 +2,7 @@
 Pure-NumPy double-single (DS) reference arithmetic.
 
 Implements the same algorithms as DsTransformPass.cpp — two_sum, two_prod,
-Veltkamp split — in scalar NumPy so accuracy tests can compute expected DS
+12-bit mask split — in scalar NumPy so accuracy tests can compute expected DS
 results without GPU hardware or the PJRT plugin.
 
 No JAX or CUDA dependency: runs on any machine.
@@ -24,13 +24,18 @@ def two_sum(a, b):
     return s, np.float32(e)
 
 
-def veltkamp_split(a):
-    """Split f32 into (hi, lo) with non-overlapping 12-bit halves."""
+def split(a):
+    """Split f32 into (hi, lo), each with at most 12 significant bits, by
+    clearing the low 12 significand bits (same as emitSplit in
+    DsTransformPass.cpp). Has no multiply, so unlike the Veltkamp split
+    (4097*a) it cannot overflow for |a| > FLT_MAX/4097 ~ 8.3e34."""
     a = np.float32(a)
+    hi = (np.asarray(a).view(np.uint32) & np.uint32(0xFFFFF000)).view(np.float32)[()]
     with np.errstate(invalid='ignore', over='ignore'):
-        c = np.float32(4097.0) * a
-        hi = c - (c - a)
-    return hi, a - hi
+        return np.float32(hi), np.float32(a - hi)
+
+
+veltkamp_split = split   # old name, kept for callers
 
 
 def two_prod(a, b):
@@ -38,8 +43,8 @@ def two_prod(a, b):
     a = np.float32(a); b = np.float32(b)
     with np.errstate(invalid='ignore', over='ignore'):
         p = a * b
-        ah, al = veltkamp_split(a)
-        bh, bl = veltkamp_split(b)
+        ah, al = split(a)
+        bh, bl = split(b)
         e = ((ah * bh - p) + ah * bl + al * bh) + al * bl
     return p, np.float32(e)
 
@@ -81,7 +86,7 @@ def ds_div(ah, al, bh, bl):
     DELIBERATE CORRECTION to a confirmed bug in the reference.
 
     __two_mul (the library's FMA-based TwoProduct) is substituted with
-    two_prod (Veltkamp-split-based) here too, matching the same
+    two_prod (split-based) here too, matching the same
     substitution DsTransformPass.cpp's emitDsDiv makes -- see its comment
     for why a real hardware FMA can't be faithfully reproduced with
     separate ops.
@@ -164,7 +169,7 @@ def ds_sqrt(ah, al):
 # (stablehlo_pass/libmds/*.h), so there is one copy of the table data.
 #
 # As with ds_div, the library's FMA-based __libmds_mul_2_11 is substituted
-# with two_prod (Veltkamp-split-based); both yield the exact product error,
+# with two_prod (split-based); both yield the exact product error,
 # so the results are the same wherever neither over/underflows.
 
 import re

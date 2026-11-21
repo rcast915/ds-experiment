@@ -1,8 +1,8 @@
 """
 How much could a real FMA in XLA speed up DS?  An upper bound, measured.
 
-The pass computes every error-free product (two_prod) with a Veltkamp split:
-17 f32 ops where an FMA-based version needs 2 (p = a*b, e = fma(a, b, -p)).
+The pass computes every error-free product (two_prod) from a 12-bit split:
+13 f32 ops (plus 4 free bitcasts) where an FMA-based version needs 2 (p = a*b, e = fma(a, b, -p)).
 StableHLO has no FMA, so that version can't be built today. Instead, the pass's
 DS_FAKE_FMA_TIMING=1 mode swaps the error term for a one-op stand-in of the
 same cost. Its RESULTS ARE WRONG; only its run time means anything: it is what
@@ -12,7 +12,7 @@ Runs the Black-Scholes kernel from bench_blackscholes.py four ways, each in its
 own subprocess:
 
   f64       f64 inputs, DS_BYPASS=1             (native f64)
-  DS        f64 inputs, plugin, Veltkamp        (today's DS)
+  DS        f64 inputs, plugin, split two_prod  (today's DS)
   DS+FMA*   f64 inputs, plugin, FMA-cost stand-in  (timing only)
   f32       f32 inputs, DS_BYPASS=1             (native f32)
 
