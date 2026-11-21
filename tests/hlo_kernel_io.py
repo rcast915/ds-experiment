@@ -154,6 +154,7 @@ def main(path):
             if n >= n_ref:
                 print(f"        out: {dt}[{n}]")
     print(f"\n  total DRAM traffic implied by kernel inputs/outputs: {total:.1f} B per element\n")
+    return len(kernels), total
 
 
 if __name__ == "__main__":

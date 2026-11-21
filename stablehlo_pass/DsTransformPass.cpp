@@ -217,7 +217,47 @@ static Value emitISplat(OpBuilder& bld, Location loc, RankedTensorType i32Ty,
 // f32 range, and the same (p, e) as Veltkamp wherever Veltkamp was exact.
 // Both are inexact only where e itself is below the normal range (|a*b|
 // below ~5e-35), the documented small-end limit of double-single.
+//
+// DS_SPLIT selects the split, for A/B measurement (default: mask):
+//   mask      as above.
+//   veltkamp  t = 4097*a; hi = t - (t - a); lo = a - hi. The original split;
+//             overflows for |a| > FLT_MAX/4097 ~ 8.3e34 (2^116).
+//   scaled    Veltkamp on s = a*2^-13 (exact), hi = hi_s*2^13 (exact),
+//             lo = a - hi. Pure float arithmetic. Veltkamp's hi is rounded
+//             to nearest, so hi still overflows for |a| >= (2-2^-12)*2^127
+//             (the top 1/4096 of the last binade), and a_hi*b_hi can
+//             overflow when |a*b| is within ~2^-12 of FLT_MAX; checked in
+//             NumPy: exact two_prod elsewhere, including tiny operands.
+enum class SplitKind { Mask, Veltkamp, Scaled };
+static SplitKind splitKind() {
+    static const SplitKind kind = [] {
+        const char* v = std::getenv("DS_SPLIT");
+        std::string s = v ? v : "";
+        if (s == "veltkamp") return SplitKind::Veltkamp;
+        if (s == "scaled")   return SplitKind::Scaled;
+        return SplitKind::Mask;
+    }();
+    return kind;
+}
+
 static std::pair<Value, Value> emitSplit(OpBuilder& bld, Location loc, Value a) {
+    if (splitKind() != SplitKind::Mask) {
+        bool scaled = splitKind() == SplitKind::Scaled;
+        Value s = a;
+        if (scaled)
+            s = bld.create<stablehlo::MulOp>(loc, emitSplat(bld, loc, a, 0x1p-13f), a).getResult();
+        // Same op order as the original Veltkamp code (constant first), so
+        // DS_SPLIT=veltkamp reproduces the pre-54f461b program.
+        Value c = emitSplat(bld, loc, s, 4097.0f);
+        Value t = bld.create<stablehlo::MulOp>(loc, c, s).getResult();
+        Value hs = bld.create<stablehlo::SubtractOp>(loc, t,
+                       bld.create<stablehlo::SubtractOp>(loc, t, s).getResult()).getResult();
+        Value hi = hs;
+        if (scaled)
+            hi = bld.create<stablehlo::MulOp>(loc, hs, emitSplat(bld, loc, hs, 0x1p13f)).getResult();
+        Value lo = bld.create<stablehlo::SubtractOp>(loc, a, hi).getResult();
+        return {hi, lo};
+    }
     auto i32Ty = toI32Type(a);
     Value bits = bld.create<stablehlo::BitcastConvertOp>(loc, i32Ty, a);
     Value hiBits = bld.create<stablehlo::AndOp>(loc, bits,
@@ -291,6 +331,14 @@ static std::pair<Value, Value> emitDsSub(OpBuilder& bld, Location loc,
 }
 
 // ds_mul((a_hi, a_lo), (b_hi, b_lo)) → (out_hi, out_lo)
+static bool mulRenorm() {
+    static const bool enabled = [] {
+        const char* v = std::getenv("DS_MUL_RENORM");
+        return v && std::string(v) == "1";
+    }();
+    return enabled;
+}
+
 static std::pair<Value, Value> emitDsMul(OpBuilder& bld, Location loc,
                                           Value a_hi, Value a_lo,
                                           Value b_hi, Value b_lo) {
@@ -302,6 +350,13 @@ static std::pair<Value, Value> emitDsMul(OpBuilder& bld, Location loc,
     Value out_lo   = bld.create<stablehlo::AddOp>(loc,
                          bld.create<stablehlo::AddOp>(loc, e1, e2),
                          bld.create<stablehlo::MulOp>(loc, a_lo, b_lo));
+    // DS_MUL_RENORM=1: end with fast_two_sum(s, out_lo), as
+    // double_binary32_mul does. Without it the pair is not normalized:
+    // in NumPy 24% of products had |lo| > ulp(hi)/2 (up to 1 ulp), and the
+    // hi-first compare (emitDsCompare) misordered 1.35% of products against
+    // values within 1.5 ulp(hi); with it, 0 and 0. Accuracy is the same.
+    // |s| >= |out_lo| holds (s is the rounded sum, out_lo its error terms).
+    if (mulRenorm()) return emitFastTwoSum(bld, loc, s, out_lo);
     return {s, out_lo};
 }
 
@@ -976,6 +1031,8 @@ struct DsTransformPass
     // `environ` straight through to posix_spawn) -- no plumbing through
     // the pass-pipeline string is needed.
     bool returnPairs = false;
+    bool strictUnsupported = false;   // DS_STRICT=1: unsupported op is an error
+    bool sawUnsupported = false;
 
     // DS_WARN_UNSUPPORTED=1 (opt-in, off by default): see the fallback
     // check at the end of processOps()'s op loop. Same getenv-based
@@ -1627,7 +1684,16 @@ struct DsTransformPass
             // operand, DS precision silently reverts to native f32 from
             // this point on -- report it if the human opted in. No
             // "continue" needed: this is the last check in the loop body.
-            if (warnUnsupported) {
+            // What the op actually computes on: handlers never redirect uses,
+            // so an unsupported op keeps reading the ORIGINAL value, whose
+            // producers stay alive -- for an f64 program, native f64 (the
+            // chain feeding it is computed natively as well as in DS), and
+            // every op downstream of it is skipped (its operand is not in
+            // dsMap) and also runs natively. So the fallback is to the
+            // program's own precision, at native cost. DS_STRICT=1 (read by
+            // the plugin too) makes it an error: the pass fails, and the
+            // plugin aborts instead of running the untransformed program.
+            if (warnUnsupported || strictUnsupported) {
                 bool hasFloatResult = false;
                 for (Value result : op->getResults()) {
                     if (isFloatTensor(result)) { hasFloatResult = true; break; }
@@ -1637,11 +1703,13 @@ struct DsTransformPass
                     if (dsMap.count(operand)) { hasDsTrackedOperand = true; break; }
                 }
                 if (hasFloatResult && hasDsTrackedOperand) {
-                    llvm::errs() << "[ds-transform] WARNING: unsupported op '"
+                    llvm::errs() << "[ds-transform] " << (strictUnsupported ? "ERROR" : "WARNING")
+                                 << ": unsupported op '"
                                  << op->getName() << "' at " << op->getLoc()
                                  << " consumes a DS-tracked operand but is not "
-                                 << "transformed -- downstream DS precision "
-                                 << "degrades to native f32 from this point.\n";
+                                 << "transformed -- it and everything downstream "
+                                 << "run natively in the program's own type.\n";
+                    if (strictUnsupported) sawUnsupported = true;
                 }
             }
         }
@@ -1661,6 +1729,9 @@ struct DsTransformPass
         returnPairs = rp && std::string(rp) == "1";
         const char* wu = std::getenv("DS_WARN_UNSUPPORTED");
         warnUnsupported = wu && std::string(wu) == "1";
+        const char* st = std::getenv("DS_STRICT");
+        strictUnsupported = st && std::string(st) == "1";
+        sawUnsupported = false;
         const char* fm = std::getenv("DS_F32_MATMUL");
         f32AccurateF64Matmul = fm && std::string(fm) == "1";
         const char* gk = std::getenv("DS_GEMM_KERNEL_AVAILABLE");
@@ -1673,6 +1744,10 @@ struct DsTransformPass
         func.walk([&](Operation* op) { origOps.push_back(op); });
         convertFuncArgs(func);
         processOps(func, origOps);
+        if (sawUnsupported) {
+            func.emitError("DS_STRICT=1: unsupported op(s) consume DS values (listed above)");
+            signalPassFailure();
+        }
     }
 };
 
