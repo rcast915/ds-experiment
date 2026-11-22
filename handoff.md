@@ -7,60 +7,102 @@ source for implementation details; this file holds what the code doesn't say.
 
 ---
 
-## 0. Where we left off (2026-11-22, ~06:45 UTC)
+## 0. Where we left off (2026-11-22, ~19:30 UTC)
 
-**Update 2026-11-22, ~09:30 UTC.** The large-size rerun
-(`emu_large_stravinsky.out`, commit `1816e54`, 06:28–08:58 UTC) finished, all
-tests passed. Rows in §5.9: **12288 and 16384 are clean**; at **20480 only
-native is clean**. Another user's Trilinos (Tpetra/Belos ctest) and
-nccl-tests jobs came onto the GPU after native 20480 finished (by PID order in
-`*_gpuprocs.csv`), so xla-cublas, DS, emu, emu-eager and cublas at 20480 ran
-alongside them. **Stravinsky is shared after all** (§6).
-The 2.5 h wall time is our own: the native and xla-cublas processes ran
-7–36 min each (gpuprocs samples every 5 s) for 6 timed calls of ≤14 s; most
-likely XLA's GEMM autotuning at these sizes (reasoned, not measured).
-The clean 01:11 run (512–8192) used commit `9bf89c9`, no uncommitted changes.
+**Running now (started by Ray, Stravinsky):** the Gaussian-kernel workload on
+the Blackwell, at commit `eb26c1d`:
 
-**Update 17:15 UTC:** the 20480 rerun without native
-(`emu_20480_stravinsky.out`, `DS_MM_BACKENDS=xla-cublas,ds,emu,emu-eager,cublas`)
-was clean; §5.9 is complete and the plan row is ticked. Steps 1–3 below are
-done; continue from step 4.
+```bash
+GAUSS_TIME_N="4096 8192 16384" GAUSS_TIME_M="64 256 n/4" DS_JOB_SCRIPT=tests/run_gauss.sh \
+    setsid nohup bash submit_blackwell.sh > logs/output/gauss_stravinsky.out 2>&1 < /dev/null &
+```
 
-**What happened on Stravinsky overnight (read before trusting any file):**
+Expected 30–45 min (estimate; the H100 run took 12 min). Ray pastes the
+results; the short way to get them:
 
-| log | ran (UTC, 22 Nov) | status |
+```bash
+sed -n '/^Gaussian kernel:/,/^\[gauss\] all\|FAILED/p' logs/output/gauss_stravinsky.out
+```
+
+plus the "compute processes seen on the GPU" list at the end of the log
+(only `/usr/bin/python3` is ours; Stravinsky is shared, §6).
+
+### 0.1 What was done on 2026-11-22
+
+1. **Blackwell matmul head-to-head finished, 512–20480** (§5.9). Emulation
+   reaches ~17× native f64 at 12288–20480; the DS kernel levels off at
+   3.7–3.9× from 4096; threshold 1536 confirmed. Two runs were contaminated
+   and discarded (another user's Trilinos/nccl-tests jobs; our own overlapping
+   jobs overnight). The full table was sent to the reviewer.
+2. **Gaussian-kernel coverage probe** (`tests/check_gauss_coverage.py`,
+   `tests/run_gauss_probe.sh`, H100 jobs 65057/65059/65063). Only gap:
+   `stablehlo.transpose` (JAX lowers `x @ y.T` as transpose + plain dot), so
+   strict mode rejected the workload and lenient mode ran everything after the
+   Gram product as native f64 (output matched f64 exactly — the reviewer wants
+   this as the strict-mode example in the paper). **Fixed:** transpose and
+   reshape now apply the same op to hi and lo (commit `6a8c721`). All 4
+   formulations pass `DS_STRICT=1`; full regression passes.
+3. **`DS_MATMUL=emu-eager`** (commit `eb26c1d`): every plain f64 matmul to
+   `emu_dgemm` with `emulate = 2`, i.e. cuBLAS's eager strategy set on that
+   call's own handle (`cublasSetEmulationStrategy`), so cuBLAS can't decline a
+   size. Verified on the H100, where the default heuristic declines every size:
+   eager n = 512 differs from plain DGEMM (5.4e-16 vs 7.2e-16).
+   `test_emu_gemm.py` checks it. The reviewer asked for this flag.
+4. **Gaussian-kernel benchmark** (`tests/bench_gauss.py`, `tests/run_gauss.sh`,
+   H100 job 65071): accuracy on clustered points, sizing, timing, rectangular
+   Gram threshold. Results in §5.10.
+5. **Corrections given to the reviewer:** the H100 "DS + emu" Gaussian row
+   was native cuBLAS DGEMM, not emulation (H100 declines); and on close pairs
+   the Gram backend changes the error only ~2× — most DS error comes from
+   the elementwise part (norms), not from the Gram product as the reviewer
+   had assumed.
+
+### 0.2 What to do with the Blackwell results
+
+Three questions, one per section of the output:
+
+1. **`[accuracy]` — does it match the H100 (§5.10)?** Expect close to it:
+   f32 19–50% negative d2 and K error ~1; DS ~15–29× f64; no negatives for DS
+   or f64. If it matches, the accuracy claim holds on both GPUs. Note that
+   "emulation alone, auto" equalled native f64 on the H100 only because cuBLAS
+   declined; on the Blackwell it should emulate (error slightly below native).
+2. **`[time]` — pick the workload shape for the paper.** For each (n, m):
+   - the native-f64 bracket gives the elementwise share. The reviewer wanted
+     elementwise to matter, but on the H100 with m = n/4 it was only 8–18%
+     (final product 74–83%). On the Blackwell, slow FP64 makes the matmuls an
+     even bigger share. Small m (64, 256) with large n (16384 still crosses
+     the threshold: (16384²·64)^(1/3) ≈ 2580) is the expected sweet spot.
+   - compare **DS auto** with **emulation alone, auto** and native f64. DS auto
+     > emu alone means DS's elementwise part pays off on top of emulation — the
+     paper's claim for this workload. Emu alone ≥ DS auto means the matmuls
+     carry the workload and DS adds only accuracy; say so plainly.
+   - Choose the shape that shows both halves under the default rule; write
+     the choice and its numbers into §5.10 and propose it to Ray (for the
+     reviewer, in his voice, §1).
+3. **`[gram]` — is the threshold rule right for the skinny Gram product?**
+   For each (n, d), the fastest column vs the rule's pick (DS kernel if
+   (MNK)^(1/3) < 1536, else emu). On the H100 eager emulation cost was flat
+   in d (2.3 ms at n = 8192 for d = 16 and 256), so it likely loses at small
+   d. If the rule picks emu where the DS kernel is faster, propose a fix
+   before the freeze (e.g. also require K ≥ some minimum; measure where).
+   Note "emu (default strategy)" may decline small shapes: check its error
+   (equal to native = declined).
+
+Also check: all tests passed (`[gauss] all passed`), and no foreign processes.
+
+### 0.3 To-do before the freeze (reviewer agreed: Gaussian workload → freeze once → all numbers from the frozen build)
+
+| # | item | status |
 |---|---|---|
-| `emu_stravinsky.out` | 01:11–01:26 | **clean**, alone on the GPU. 512–8192 table in §5.9 |
-| `emu_big_stravinsky.out` | 01:36 → killed ~06:30 at n = 32768 | rows up to 20480; **overlapped emu2**, so 16384–24576 timings are contaminated |
-| `emu2_stravinsky.out` | 03:10–04:56 | **discard.** `emu_big` held ~73 GB, so cuBLAS had no room for its emulation workspace and fell back to native DGEMM from n = 2048 (emu error = native error, 0.75–0.90× native). All tests still passed |
-
-Ray ran two jobs at once by accident; nobody else was on the GPU. See the
-pitfalls in §6.
-
-**When Ray comes back, in order:**
-1. Read the end of `emu_large_stravinsky.out` (he pastes it). Check:
-   - every `emu` error is ~6–7e-16 (emulation ran), not equal to native's;
-   - the native column is ~n³-scaled from 8192 (631 ms → ~2.1 s at 12288, ~5.0 s at 16384, ~9.9 s at 20480);
-   - nothing else was on the GPU (the GPU-monitor process summary at the end).
-2. Put the clean large rows into §5.9 and tick the plan row "Emulated-DGEMM
-   backend". `DS_EMU_MIN_N=1536` is already confirmed by the clean run; keep it.
-3. Find out which code the clean 01:11 run used: its `commit:` line. It
-   started before `1816e54` was committed (01:33 UTC), so it may say
-   "+ uncommitted changes". Write the answer in §5.9.
-4. Offered to Ray and not yet done (he hasn't answered):
-   - a **GPU-busy guard** in `submit_blackwell.sh`/`submit_apptainer.sh`:
-     refuse to start, or stop, while another compute process holds the GPU;
-   - an **"emulated?" column** in `bench_matmul_backends.py`: flag `emu` as
-     fallen back when its result is bitwise equal to the `cublas` result;
-   - a **per-process memory column** (e.g. `nvidia-smi --query-compute-apps`)
-     instead of whole-GPU `cudaMemGetInfo`, which went negative (−73,273 MB) in emu2.
-   Don't edit those scripts while a job is running them (§1).
-5. Then continue the plan (§2): Gaussian-kernel workload → freeze tag →
-   `tests/run_gate.sh` → Blackwell/H100 post-freeze runs → L40S (week of 23 Nov).
-
-A forwardable summary of the clean Blackwell 512–8192 result was already
-given to Ray for the reviewer. Once the large rows are in, send the updated
-version with the measured 16384/20480 numbers.
+| 1 | Choose Gaussian shapes: clustered points, small d, m large enough to cross the threshold | ⏳ Blackwell run (§0.2) |
+| 2 | Size it: elementwise share of native f64 time | ⏳ H100 done (§5.10), Blackwell running |
+| 3 | Rectangular threshold on the Gram product | ⏳ H100 done (control), Blackwell running; maybe a rule change |
+| 4 | Force-emulation flag | ✅ `DS_MATMUL=emu-eager` |
+| 5 | Fix erfc (`vhlo.fma_v1` not in StableHLO 1.16.3?; first get the exact error with `CHECK_FALLBACK_ONLY=erfc tests/check_fallback.py`) | ☐ not started |
+| 6 | **Decision for Ray:** make `DS_MATMUL=auto` (speed threshold) the default? Today unset = `ds` (DS kernel at every size). The reviewer assumes the threshold is the default. One-line change in `DsTransformPass.cpp` (`matmulMode = ... "ds"`), but it changes default-mode results above 1536 (e.g. purification n = 4096) | ☐ asked, no answer |
+| 7 | Whether the Gaussian workload needs erfc | ☐ ask Ray |
+| 8 | Offered, not answered: GPU-busy guard in `submit_blackwell.sh`/`submit_apptainer.sh` (now clearly useful: Stravinsky is shared); "emulated?" column in `bench_matmul_backends.py`; per-process memory column | ☐ |
+| 9 | Then: tag the freeze → `tests/run_gate.sh` → post-freeze Blackwell/H100 runs (incl. four-way purification on Blackwell, not yet done) → L40S (week of 23 Nov) | ☐ |
 
 Untracked junk in the repo root (`NaN`, `double-single-libm-main/`): ask Ray
 before deleting.
@@ -129,7 +171,7 @@ previous code version.
 | Op counts for the FMA paragraph (were 17/product, 3,094 / 2,057) | ✅ §5.8 |
 | Normalization of each op's output on the GPU | ✅ §5.2: all normalized with the defaults, except exp's exact ties |
 | Emulated-DGEMM backend in the pass + emulation-alone mode | ✅ written 2026-11-22 (`DS_MATMUL`, `DS_ELEMENTWISE=0`, FFI target `emu_dgemm`; `tests/test_emu_gemm.py`, `tests/bench_matmul_backends.py`, `tests/run_emu.sh`). All tests pass on H100 and Blackwell; head-to-head in §5.9. Clean Blackwell rows 512–20480 in §5.9 |
-| Gaussian-kernel workload | ⏳ coverage done (2026-11-22, H100 jobs 65057/65059/65063, `tests/check_gauss_coverage.py`, `tests/run_gauss_probe.sh`): the only gap was `stablehlo.transpose` (JAX lowers `x @ y.T` as transpose + plain dot), now handled with reshape (same op on hi and lo). All 4 formulations pass `DS_STRICT=1`, both products (incl. rectangular Gram n×d·d×n) reach ds_gemm/emu_dgemm; at 2048×16, out error DS 5.2e-14, DS+emu 3.4e-15, emu alone 1.3e-15, f64 9.2e-16, f32 3.2e-4. Full regression passes. Then `tests/bench_gauss.py` / `tests/run_gauss.sh` (H100 job 65071, `results/gauss_65071.txt`): clustered points (64/cluster, d = 16, gamma = 1/(2 d sigma^2)), reference from direct differences. Close pairs at sigma 1e-2/1e-3/1e-4: f32 19/50/40% negative d2, K error median 0.6–1.0 (garbage); f64 d2 median error 9.1e-13/9.6e-11/9.4e-9; DS (DS kernel) 2.6e-11/2.7e-9/2.8e-7 (~29x f64), DS + forced emulation 1.4e-11/1.4e-9/1.4e-7 (~15x f64); no negatives for DS or f64. Native f64 sizing on H100 with m = n/4: elementwise 18% (n = 4096) / 8% (8192), final product 74–83%. H100 timing is control only; Blackwell run pending (`GAUSS_TIME_M` sweeps the width of w). Gram threshold on H100: eager emulation ~flat in d (0.31/0.72/2.3 ms at n = 2048/4096/8192). Ask whether it needs erfc |
+| Gaussian-kernel workload | ⏳ coverage ✅ (transpose/reshape added), benchmark on H100 ✅ (§5.10); Blackwell run going, shape and Gram threshold to decide (§0.2) |
 | Freeze: tag the commit | ☐ after the items above |
 | Gate per GPU: strict-mode version log, executed FP64 and FFMA counts (Nsight), coverage | ☐ build `tests/run_gate.sh`. This XLA writes no PTX/LLVM IR with `--xla_dump_to`, so use `ncu` metrics |
 | Blackwell: per-op accuracy table (binned, incl. erf; exp near x = 88 is 1.2e-13), range sweep, FMA stand-in, four-way comparison on purification + kernel workload, matmul threshold, emulation memory ≥4096² | ☐ after the freeze, except: matmul threshold ✅ (1536, §5.9) and emulation memory 1024–8192 ✅ (§5.9) |
@@ -186,6 +228,10 @@ JAX 0.12.1, pass pinned to StableHLO 1.16.3. Every job script takes
   environment, with HLO bytes/option and rotated-order timing.
 - `run_range_check.sh`, `run_purification.sh`, `run_nsight.sh`,
   `run_fma_bound.sh`.
+- `run_gauss.sh` and `bench_gauss.py` — Gaussian-kernel workload: tests,
+  coverage probe, accuracy on clustered points, sizing, timing, Gram
+  threshold (`GAUSS_*` env, see the docstring). `run_gauss_probe.sh` runs
+  only `check_gauss_coverage.py` (+ regression with `DS_GAUSS_REGRESSION=1`).
 - `run_split_ab.sh` — two builds A/B; also has `DS_AB_HLO=1`, `DS_AB_NCU=1`
   and `DS_AB_FUSELOG=1` modes.
 
@@ -209,7 +255,8 @@ with `reduce_precision` (H§11); results are recombined at return.
 
 **Transformed:**
 - add, sub, mul, div, sqrt, exp, log, negate, abs, compare, select,
-  max, min, convert, constant, broadcast, single-input reduce.
+  max, min, convert, constant, broadcast, transpose, reshape,
+  single-input reduce (over any axes).
 - erf, via `chlo.erf` expanded before the pass.
 - f64 `dot_general` A[M,K]@B[K,N] → `custom_call @ds_gemm`, the DS matmul
   kernel in `cpp/ds_gemm`, registered by the plugin (H§14–15). Other dot
@@ -339,6 +386,39 @@ free bitcasts (old 31 [14]); div 29; sqrt 41; exp 267; log 355. Per
 two_prod: 13 ops = 11 FP + 2 integer AND, plus 4 bitcasts (Veltkamp 17,
 FMA-based 2).
 
+### 5.10 Gaussian-kernel workload (H100 job 65071, `results/gauss_65071.txt`; ran uncommitted on `6a8c721`, code = `eb26c1d` without the `GAUSS_TIME_M` option)
+
+Workload: d2 = ‖x‖² + ‖y‖² − 2 x·yᵀ, K = exp(−γ max(d2, 0)), out = K @ w;
+x, y n × 16 in clusters of 64 (centers N(0,1), points center + σ N(0,1));
+γ = 1/(2dσ²). DS configs ran with `DS_STRICT=1`. Reference: d2 from direct
+differences in f64, from each run's actual inputs.
+
+**Accuracy, close (same-cluster) pairs, n = 2048:**
+
+| σ | f32 d2 < 0 | f32 K err med | f64 d2 err med | DS (kernel) d2 err med | DS + forced emu | emu alone, forced |
+|---|---|---|---|---|---|---|
+| 1e-2 | 19.0% | 0.62 | 9.1e-13 | 2.6e-11 | 1.4e-11 | 6.8e-13 |
+| 1e-3 | 50.4% | 1.00 | 9.6e-11 | 2.7e-9 | 1.4e-9 | 7.4e-11 |
+| 1e-4 | 40.0% | 1.00 | 9.4e-9 | 2.8e-7 | 1.4e-7 | 6.9e-9 |
+
+- No negative d2 for DS or f64 at any σ. DS max K error at σ = 1e-4: 4.8e-6
+  (kernel) / 1.5e-6 (forced emu); f64 9.4e-8. Out error tracks K error.
+- DS / f64 ≈ 29× with the DS kernel, ≈ 15× with forced emulation, so the Gram
+  backend accounts for ~2×; the rest is elementwise DS (norms and adds).
+- "DS auto" = "DS kernel only" here (Gram below threshold; the final product's
+  emu call declined on the H100). "Emu alone, auto" = native f64 exactly (declined).
+
+**Sizing and timing (H100 = control; median ms, m = n/4):**
+
+| n | native f64 | Gram / elementwise / final (native f64) | f32 | DS auto | DS kernel only | DS + forced emu | emu alone auto / forced |
+|---|---|---|---|---|---|---|---|
+| 4096 | 0.842 | 0.108 / 0.154 (18%) / 0.625 | 3.05× | 0.76× | 0.09× | 0.40× | 1.11× / 0.44× |
+| 8192 | 5.301 | 0.236 / 0.414 (8%) / 4.402 | 4.82× | 0.85× | 0.07× | 0.59× | 1.07× / 0.65× |
+
+**Gram product x @ yᵀ (H100), median ms:** eager emulation is ~flat in d:
+0.31 (n = 2048), 0.72 (4096), 2.3–2.4 (8192) for d = 16–256; native 0.08–0.68;
+DS kernel 0.16–9.0 (grows with d). Default-strategy emu = native (declined, bitwise).
+
 ### 5.7 FP64 emulation spikes (Blackwell, 2026-11-13 and -19)
 
 | n | native DGEMM | cuBLAS emulated, standalone | via our FFI call in JAX | XLA f64 matmul | DS kernel + split |
@@ -416,6 +496,9 @@ emu 0.98×, 3.8e-14; emu alone 1.01×, 2.8e-14; f32 5.77×, 7.1e-4
   (Tpetra/Belos) ctest suites and nccl-tests on the GPU in the middle of our
   job (§0). There is no reservation, so check `nvidia-smi` before each job and
   check the `*_gpuprocs.csv` process list after it.
+- **Close-pair accuracy needs a non-cancelling reference.** NumPy f64 with
+  the same ‖x‖² + ‖y‖² − 2x·y identity loses digits on close pairs too; use
+  direct differences (`bench_gauss.py`).
 - **One GPU job at a time on Stravinsky.** There's no scheduler, and a second
   `setsid nohup` job runs alongside the first without warning. XLA reserves
   75% of the GPU per process, so the second job gets slowed down and
