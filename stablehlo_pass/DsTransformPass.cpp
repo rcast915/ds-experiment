@@ -1217,6 +1217,30 @@ struct DsTransformPass
                 continue;
             }
 
+            // ── stablehlo.transpose / stablehlo.reshape ───────────────────
+            // Pure data movement: apply the same op to hi and lo. JAX lowers
+            // x @ y.T as transpose + a plain dot_general, so without this the
+            // Gram product of the Gaussian-kernel workload (and everything
+            // after it) fell back to native f64. A native value (emu_dgemm
+            // result) stays native through the move, so func.return passes
+            // it through unrounded.
+            if (isa<stablehlo::TransposeOp, stablehlo::ReshapeOp>(op)) {
+                Value in = op->getOperand(0), out = op->getResult(0);
+                if (!isFloatTensor(out) || !dsMap.count(in)) continue;
+                auto [in_hi, in_lo] = dsMap[in];
+                auto f32Ty = toF32Type(cast<RankedTensorType>(out.getType()));
+                auto* hi_clone = b.clone(*op);
+                hi_clone->setOperand(0, in_hi);
+                hi_clone->getResult(0).setType(f32Ty);
+                auto* lo_clone = b.clone(*op);
+                lo_clone->setOperand(0, in_lo);
+                lo_clone->getResult(0).setType(f32Ty);
+                dsMap[out] = {hi_clone->getResult(0), lo_clone->getResult(0)};
+                if (nativeValues.count(in)) nativeValues.insert(out);
+                toErase.push_back(op);
+                continue;
+            }
+
             // ── stablehlo.add ─────────────────────────────────────────────
             if (auto addOp = dyn_cast<stablehlo::AddOp>(op)) {
                 if (!isFloatTensor(addOp.getResult())) continue;

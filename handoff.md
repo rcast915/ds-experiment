@@ -7,6 +7,66 @@ source for implementation details; this file holds what the code doesn't say.
 
 ---
 
+## 0. Where we left off (2026-11-22, ~06:45 UTC)
+
+**Update 2026-11-22, ~09:30 UTC.** The large-size rerun
+(`emu_large_stravinsky.out`, commit `1816e54`, 06:28–08:58 UTC) finished, all
+tests passed. Rows in §5.9: **12288 and 16384 are clean**; at **20480 only
+native is clean**. Another user's Trilinos (Tpetra/Belos ctest) and
+nccl-tests jobs came onto the GPU after native 20480 finished (by PID order in
+`*_gpuprocs.csv`), so xla-cublas, DS, emu, emu-eager and cublas at 20480 ran
+alongside them. **Stravinsky is shared after all** (§6).
+The 2.5 h wall time is our own: the native and xla-cublas processes ran
+7–36 min each (gpuprocs samples every 5 s) for 6 timed calls of ≤14 s; most
+likely XLA's GEMM autotuning at these sizes (reasoned, not measured).
+The clean 01:11 run (512–8192) used commit `9bf89c9`, no uncommitted changes.
+
+**Update 17:15 UTC:** the 20480 rerun without native
+(`emu_20480_stravinsky.out`, `DS_MM_BACKENDS=xla-cublas,ds,emu,emu-eager,cublas`)
+was clean; §5.9 is complete and the plan row is ticked. Steps 1–3 below are
+done; continue from step 4.
+
+**What happened on Stravinsky overnight (read before trusting any file):**
+
+| log | ran (UTC, 22 Nov) | status |
+|---|---|---|
+| `emu_stravinsky.out` | 01:11–01:26 | **clean**, alone on the GPU. 512–8192 table in §5.9 |
+| `emu_big_stravinsky.out` | 01:36 → killed ~06:30 at n = 32768 | rows up to 20480; **overlapped emu2**, so 16384–24576 timings are contaminated |
+| `emu2_stravinsky.out` | 03:10–04:56 | **discard.** `emu_big` held ~73 GB, so cuBLAS had no room for its emulation workspace and fell back to native DGEMM from n = 2048 (emu error = native error, 0.75–0.90× native). All tests still passed |
+
+Ray ran two jobs at once by accident; nobody else was on the GPU. See the
+pitfalls in §6.
+
+**When Ray comes back, in order:**
+1. Read the end of `emu_large_stravinsky.out` (he pastes it). Check:
+   - every `emu` error is ~6–7e-16 (emulation ran), not equal to native's;
+   - the native column is ~n³-scaled from 8192 (631 ms → ~2.1 s at 12288, ~5.0 s at 16384, ~9.9 s at 20480);
+   - nothing else was on the GPU (the GPU-monitor process summary at the end).
+2. Put the clean large rows into §5.9 and tick the plan row "Emulated-DGEMM
+   backend". `DS_EMU_MIN_N=1536` is already confirmed by the clean run; keep it.
+3. Find out which code the clean 01:11 run used: its `commit:` line. It
+   started before `1816e54` was committed (01:33 UTC), so it may say
+   "+ uncommitted changes". Write the answer in §5.9.
+4. Offered to Ray and not yet done (he hasn't answered):
+   - a **GPU-busy guard** in `submit_blackwell.sh`/`submit_apptainer.sh`:
+     refuse to start, or stop, while another compute process holds the GPU;
+   - an **"emulated?" column** in `bench_matmul_backends.py`: flag `emu` as
+     fallen back when its result is bitwise equal to the `cublas` result;
+   - a **per-process memory column** (e.g. `nvidia-smi --query-compute-apps`)
+     instead of whole-GPU `cudaMemGetInfo`, which went negative (−73,273 MB) in emu2.
+   Don't edit those scripts while a job is running them (§1).
+5. Then continue the plan (§2): Gaussian-kernel workload → freeze tag →
+   `tests/run_gate.sh` → Blackwell/H100 post-freeze runs → L40S (week of 23 Nov).
+
+A forwardable summary of the clean Blackwell 512–8192 result was already
+given to Ray for the reviewer. Once the large rows are in, send the updated
+version with the measured 16384/20480 numbers.
+
+Untracked junk in the repo root (`NaN`, `double-single-libm-main/`): ask Ray
+before deleting.
+
+---
+
 ## 1. How to work with Ray
 
 - **Ray is the research owner and sole author of the paper.** He writes the
@@ -68,12 +128,12 @@ previous code version.
 | Black-Scholes error vs exact reference, 2 sizes on Blackwell | ✅ 16M and 64M (§5.1) |
 | Op counts for the FMA paragraph (were 17/product, 3,094 / 2,057) | ✅ §5.8 |
 | Normalization of each op's output on the GPU | ✅ §5.2: all normalized with the defaults, except exp's exact ties |
-| Emulated-DGEMM backend in the pass + emulation-alone mode | ⏳ written 2026-11-22 (`DS_MATMUL`, `DS_ELEMENTWISE=0`, FFI target `emu_dgemm`; `tests/test_emu_gemm.py`, `tests/bench_matmul_backends.py`, `tests/run_emu.sh`); first GPU run pending. Spike results in §5.7 |
-| Gaussian-kernel workload | ☐ size it first (element-wise share, where f32 fails), then build it. Ask whether it needs erfc |
+| Emulated-DGEMM backend in the pass + emulation-alone mode | ✅ written 2026-11-22 (`DS_MATMUL`, `DS_ELEMENTWISE=0`, FFI target `emu_dgemm`; `tests/test_emu_gemm.py`, `tests/bench_matmul_backends.py`, `tests/run_emu.sh`). All tests pass on H100 and Blackwell; head-to-head in §5.9. Clean Blackwell rows 512–20480 in §5.9 |
+| Gaussian-kernel workload | ⏳ coverage done (2026-11-22, H100 jobs 65057/65059/65063, `tests/check_gauss_coverage.py`, `tests/run_gauss_probe.sh`): the only gap was `stablehlo.transpose` (JAX lowers `x @ y.T` as transpose + plain dot), now handled with reshape (same op on hi and lo). All 4 formulations pass `DS_STRICT=1`, both products (incl. rectangular Gram n×d·d×n) reach ds_gemm/emu_dgemm; at 2048×16, out error DS 5.2e-14, DS+emu 3.4e-15, emu alone 1.3e-15, f64 9.2e-16, f32 3.2e-4. Full regression passes. Next: size it (element-wise share, where f32 fails), time it; rectangular threshold unmeasured. Ask whether it needs erfc |
 | Freeze: tag the commit | ☐ after the items above |
 | Gate per GPU: strict-mode version log, executed FP64 and FFMA counts (Nsight), coverage | ☐ build `tests/run_gate.sh`. This XLA writes no PTX/LLVM IR with `--xla_dump_to`, so use `ncu` metrics |
-| Blackwell: per-op accuracy table (binned, incl. erf; exp near x = 88 is 1.2e-13), range sweep, FMA stand-in, four-way comparison on purification + kernel workload, matmul threshold, emulation memory ≥4096² | ☐ after the freeze. Set the backend threshold well above Stravinsky's per-call overhead |
-| H100: gate, quick accuracy, Black-Scholes / purification / kernel workload as control, Nsight, whether emulation engages | ☐ |
+| Blackwell: per-op accuracy table (binned, incl. erf; exp near x = 88 is 1.2e-13), range sweep, FMA stand-in, four-way comparison on purification + kernel workload, matmul threshold, emulation memory ≥4096² | ☐ after the freeze, except: matmul threshold ✅ (1536, §5.9) and emulation memory 1024–8192 ✅ (§5.9) |
+| H100: gate, quick accuracy, Black-Scholes / purification / kernel workload as control, Nsight, whether emulation engages | partly ✅: emulation engages only in eager mode and gains ≤1.14× (§5.9); four-way purification done (job 64839, §5.9). Rest ☐ |
 | L40S: driver ratio query, node overhead, gate, same as Blackwell | ☐ week of 2026-11-23. First recheck §5.1: bytes per option depend on the GPU |
 | Facts for the text: fallback list (§5.4), pipeline listing and flag names (§4), hardware citations + Blackwell datasheet URL, exp data sent to Lauter | partly ✅ |
 
@@ -289,7 +349,85 @@ FMA-based 2).
 
 Emulation error 6–8e-16 (vs NumPy f64, through JAX), DS kernel 4–8e-14. Emulation is slower than the DS kernel at 1024 (0.72×), faster from 2048 (1.4×) to 4096 (2.1×): complementary, threshold between 1024 and 2048. JAX/XLA cannot reach emulation itself (`probe_xla_emulation.py`: `CUBLAS_EMULATE_DOUBLE_PRECISION` with Triton GEMM off gives ≤1.14×, criterion 1.5×, in every configuration), hence our own FFI call; it confines emulation to its own handle (XLA's matmul beside it bitwise unchanged). Giving cuBLAS 1 GiB of XLA scratch as workspace fails, with and without preallocation; cuBLAS's own workspace works (the backend uses that). Files on Stravinsky: `results/*cublas-emu_stravinsky-1113-1812*`, `*emu-ffi-spike_stravinsky-1119-2246*`, `*xla-emu-probe_stravinsky-1119-22{14,24}*`.
 
+### 5.9 Matmul backends through the pass (`bench_matmul_backends.py`, 2026-11-21/22)
+
+f64 A @ B through JAX, standard-normal inputs, median of 20 calls after 5
+warm-up (n > 8192: 3 calls after 1), error = relative Frobenius vs NumPy f64.
+**How to tell emulation actually ran:** its error stays at 6–7e-16 for every n,
+while native's grows (7e-16 at 512 → 3e-15 at 8192). If `emu` shows exactly
+native's error, cuBLAS silently fell back to native DGEMM.
+
+**Blackwell, clean** (`emu_stravinsky.out`, 01:11–01:26 UTC, alone on the GPU):
+
+| n | native | DS kernel | emu | DS/native | emu/native | emu err | emu mem |
+|---|---|---|---|---|---|---|---|
+| 512 | 0.959 ms | 0.633 | 1.289 | 1.51× | 0.74× | 7.2e-16 | 68 MB |
+| 1024 | 2.248 | 1.328 | 1.492 | 1.69× | 1.51× | 6.3e-16 | 164 MB |
+| 1536 | 5.342 | 2.451 | 1.994 | 2.18× | **2.68×** | 6.6e-16 | 260 MB |
+| 2048 | 11.106 | 3.771 | 2.672 | 2.94× | 4.16× | 6.4e-16 | 388 MB |
+| 3072 | 34.488 | 10.104 | 4.972 | 3.41× | 6.94× | 6.7e-16 | 772 MB |
+| 4096 | 80.439 | 21.108 | 8.703 | 3.81× | 9.24× | 6.6e-16 | 1316 MB |
+| 8192 | 630.903 | 165.177 | 41.127 | 3.82× | 15.34× | 6.7e-16 | 5092 MB |
+
+- DS kernel error 2.7e-14 → 1.1e-13. The cuBLAS FFI without emulation is 0.82–0.91× native.
+- **Threshold:** the DS kernel wins up to 1024, emulation from 1536, which
+  confirms `DS_EMU_MIN_N=1536`. Agrees with the §5.7 spike at 2048 (native
+  11.1 vs 11.3 ms, emu 2.67 vs 2.56 ms).
+- The clean run used commit `9bf89c9` (no uncommitted changes).
+
+**Blackwell, large sizes** (`emu_large_stravinsky.out`, commit `1816e54`,
+06:28–08:58 UTC, 1 warm-up + 3 calls; no throttling, SM clock 2242–2430 MHz):
+
+| n | native | xla-cublas | DS kernel | emu | emu-eager | cublas | DS/native | emu/native | emu err | emu mem |
+|---|---|---|---|---|---|---|---|---|---|---|
+| 12288 | 2122.3 ms | 2426.2 | 551.6 | 121.9 | 124.3 | 2424.2 | 3.85× | **17.41×** | 6.9e-16 | 6724 MB |
+| 16384 | 4994.0 | 5731.5 | 1303.8 | 288.7 | 291.8 | 5743.9 | 3.83× | **17.30×** | 6.9e-16 | 6820 MB |
+| 20480 | 9410.3 | 11192.2 | 2552.0 | 565.4 | 568.1 | 11215.5 | 3.69× | **16.64×** | 7.0e-16 | 5348 MB |
+
+- Native error 3.8e-15 / 4.3e-15 / 4.8e-15; DS kernel 1.3–1.7e-13.
+- Native matches the n³ projection from the clean 8192 row (2.1 / 5.0 / 9.9 s);
+  at 20480, DS, emu and xla-cublas match n³ scaling from 16384 to within 0.3%.
+- 20480 except native comes from a separate rerun (`emu_20480_stravinsky.out`,
+  16:54–17:14 UTC, only our python3 processes on the GPU). The first
+  attempt's 20480 cells (DS 2994, emu 699 ms, 13.45×) ran alongside another
+  user's Trilinos/nccl-tests jobs and are discarded.
+- **Summary:** emulation's lead over native grows to ~17× at 12288–20480 and
+  levels off there; the DS kernel levels off at ~3.7–3.9× from 4096.
+- Superseded `emu_big` numbers (overlapped emu2): 16384 native 4823 / emu 288;
+  20480 native 20977 / emu 1243 ms. Native 24576 ran out of memory there.
+
+**H100** (punakha jobs 64829 and 64840, `results/emu_64840.txt`; all tests pass):
+- Native, XLA-cuBLAS, `emu` and plain cuBLAS take about the same time up to
+  4096² (`emu` 0.87–0.97× native). Default `emu` doesn't emulate there (its
+  error equals native's).
+- `emu-eager` (`CUBLAS_EMULATION_STRATEGY=eager`) does emulate (error
+  ~6.7e-16) but gains only 1.04× at 8192 and 1.14× at 16384, using 5.1–6.8 GB.
+- The DS kernel is ~0.08× native. That's expected for the control GPU.
+
+**H100 four-way purification** (job 64839,
+`results/NVIDIA-H100-80GB-HBM3_purification_64839.txt`), n = 4096:
+f64 133.3 ms; DS 0.08×, 3.7e-13; DS with native matmul 0.97×, 3.8e-14; DS +
+emu 0.98×, 3.8e-14; emu alone 1.01×, 2.8e-14; f32 5.77×, 7.1e-4
+(‖P−Pexact‖). Same pattern at n = 2116.
+
 ## 6. Pitfalls
+
+- **Stravinsky is shared.** On 22 Nov another user ran Trilinos
+  (Tpetra/Belos) ctest suites and nccl-tests on the GPU in the middle of our
+  job (§0). There is no reservation, so check `nvidia-smi` before each job and
+  check the `*_gpuprocs.csv` process list after it.
+- **One GPU job at a time on Stravinsky.** There's no scheduler, and a second
+  `setsid nohup` job runs alongside the first without warning. XLA reserves
+  75% of the GPU per process, so the second job gets slowed down and
+  out-of-memory errors, and cuBLAS emulation silently falls back to native
+  (emu2, §0). Before starting a job, check that `nvidia-smi` lists no
+  processes; to stop one, `kill -TERM -- -<pgid of the setsid bash>`
+  (`pstree -ps <pid>` finds it).
+- **`DS_EMU_SIZES` is space-separated** (`"12288 16384 20480"`). It's passed
+  to the benchmark unquoted as arguments, so commas break `int()`.
+- **cuBLAS emulation falls back without an error** when it can't get
+  workspace, or when its heuristic declines (H100 default). Check the
+  error column (§5.9), not only test PASS lines.
 
 - **f64 inputs need `JAX_ENABLE_X64=1`;** without it JAX downcasts before
   the pass sees anything.
