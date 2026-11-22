@@ -227,6 +227,12 @@ def cube_root_work(m, k, n):
     return (m * k * n) ** (1 / 3)
 
 
+def auto_pick(m, k, n):
+    """The pass's DS_MATMUL=auto rule for A[m,k] @ B[k,n] (defaults; DsTransformPass.cpp pickMatmul)."""
+    emu = cube_root_work(m, k, n) >= EMU_MIN_N and k >= 256 and m >= 512 and n >= 512
+    return "emu" if emu else "DS kernel"
+
+
 def main():
     if not os.environ.get("PJRT_NAMES_AND_LIBRARY_PATHS"):
         sys.exit("needs PJRT_NAMES_AND_LIBRARY_PATHS (the DS plugin)")
@@ -264,8 +270,8 @@ def main():
         shapes = [(n, n // 4 if m == "n/4" else int(m)) for n in TIME_N for m in TIME_M]
         for n, m in shapes:
             g, f = cube_root_work(n, D, n), cube_root_work(n, n, m)
-            print(f"  n = {n}, m = {m}: (MNK)^(1/3) Gram {g:.0f} -> {'emu' if g >= EMU_MIN_N else 'DS kernel'}, "
-                  f"final {f:.0f} -> {'emu' if f >= EMU_MIN_N else 'DS kernel'} under auto")
+            print(f"  n = {n}, m = {m}: (MNK)^(1/3) Gram {g:.0f} -> {auto_pick(n, D, n)}, "
+                  f"final {f:.0f} -> {auto_pick(n, n, m)} under auto")
         res = {}
         for name, env, dt in CONFIGS:
             tasks = [{"kind": "time", "n": n, "m": m, "d": D, "pieces": name.startswith("native")}
