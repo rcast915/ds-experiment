@@ -1,0 +1,186 @@
+"""test_emu_gemm.py — the emulated-DGEMM matmul backend (DS_MATMUL, DS_ELEMENTWISE).
+
+Section 2 (structural, no GPU): which call the pass emits for an f64 matmul
+under each setting, with the plugin's availability flags set by hand.
+Section 3 (GPU, through the plugin): every backend's error against a NumPy f64
+product, for a plain matmul and for (A*A)@B + A, which mixes elementwise DS
+with the matmul; and that emulation-alone mode leaves the elementwise ops
+native (bitwise equal to native f64 on an elementwise-only program).
+
+    PJRT_NAMES_AND_LIBRARY_PATHS=cuda:<plugin> python3 tests/test_emu_gemm.py
+"""
+import json
+import os
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+from ds_ir import OPT_BINARY, pass_ready  # noqa: E402
+
+_failures = []
+
+
+def check(label, cond, detail=""):
+    print(f"  {'PASS' if cond else 'FAIL'}  {label}")
+    if not cond:
+        if detail:
+            print(f"         {detail}")
+        _failures.append(label)
+
+
+def skip(label, reason):
+    print(f"  SKIP  {label}  [{reason}]")
+
+
+LOWER = """
+import os
+os.environ["JAX_ENABLE_X64"] = "1"
+import jax, jax.numpy as jnp
+fns = {{"mm": lambda a, b: a @ b, "mix": lambda a, b: (a * a) @ b + a,
+        "batched": lambda a, b: jnp.einsum("bij,bjk->bik", a, b)}}
+n = {n}
+s = jax.ShapeDtypeStruct((n, n), jnp.float64)
+s3 = jax.ShapeDtypeStruct((2, n, n), jnp.float64)
+args = (s3, s3) if "{fn}" == "batched" else (s, s)
+print(jax.jit(fns["{fn}"]).lower(*args).compiler_ir())
+"""
+
+
+def lowered(fn, n):
+    env = {k: v for k, v in os.environ.items() if k != "PJRT_NAMES_AND_LIBRARY_PATHS"}
+    env["JAX_PLATFORMS"] = "cpu"
+    r = subprocess.run([sys.executable, "-c", LOWER.format(fn=fn, n=n)], env=env,
+                       capture_output=True, text=True)
+    return pass_ready(r.stdout) if r.returncode == 0 else None
+
+
+def run_pass(text, env_extra):
+    env = {k: v for k, v in os.environ.items()
+           if not k.startswith("DS_") and k != "PJRT_NAMES_AND_LIBRARY_PATHS"}
+    env.update(env_extra)
+    with tempfile.NamedTemporaryFile("w", suffix=".mlir", delete=False) as f:
+        f.write(text)
+    p = subprocess.run([str(OPT_BINARY), "--pass-pipeline=builtin.module(inline,func.func(ds-transform))",
+                        f.name], env=env, capture_output=True, text=True)
+    os.unlink(f.name)
+    return p.stdout if p.returncode == 0 else "PASS ERROR: " + p.stderr[-300:]
+
+
+def structural():
+    print("\n[Section 2: MLIR structural]\n")
+    if not OPT_BINARY.exists():
+        skip("all structural tests", f"mlir-ds-opt not found at {OPT_BINARY}")
+        return
+    both = {"DS_GEMM_KERNEL_AVAILABLE": "1", "DS_EMU_GEMM_AVAILABLE": "1"}
+    mm1k, mm2k, mix, bat = lowered("mm", 1024), lowered("mm", 2048), lowered("mix", 256), lowered("batched", 64)
+    if None in (mm1k, mm2k, mix, bat):
+        skip("all structural tests", "lowering failed")
+        return
+    has = lambda t, s: s in t
+    out = run_pass(mm1k, both)
+    check("default (DS_MATMUL unset): DS kernel, no emu_dgemm",
+          has(out, "@ds_gemm") or has(out, '"ds_gemm"'), out[:200])
+    check("default: no emu_dgemm", not has(out, "emu_dgemm"))
+    out = run_pass(mm1k, dict(both, DS_MATMUL="emu"))
+    check("DS_MATMUL=emu: emu_dgemm call, no dot_general left",
+          has(out, "emu_dgemm") and not has(out, "dot_general"), out[:300])
+    check("DS_MATMUL=emu: emulate = 1", has(out, "emulate = 1"))
+    out = run_pass(mm1k, dict(both, DS_MATMUL="cublas"))
+    check("DS_MATMUL=cublas: emu_dgemm with emulate = 0", has(out, "emu_dgemm") and has(out, "emulate = 0"))
+    out = run_pass(mm1k, {"DS_GEMM_KERNEL_AVAILABLE": "1", "DS_MATMUL": "emu"})
+    check("DS_MATMUL=emu without the target registered: falls back to the DS kernel",
+          not has(out, "emu_dgemm") and "ds_gemm" in out)
+    out1, out2 = run_pass(mm1k, dict(both, DS_MATMUL="auto")), run_pass(mm2k, dict(both, DS_MATMUL="auto"))
+    check("DS_MATMUL=auto: n=1024 below DS_EMU_MIN_N=1536 -> DS kernel",
+          "ds_gemm" in out1 and "emu_dgemm" not in out1)
+    check("DS_MATMUL=auto: n=2048 -> emu_dgemm", "emu_dgemm" in out2)
+    out = run_pass(mm1k, dict(both, DS_MATMUL="auto", DS_EMU_MIN_N="512"))
+    check("DS_EMU_MIN_N=512: n=1024 -> emu_dgemm", "emu_dgemm" in out)
+    out = run_pass(bat, dict(both, DS_MATMUL="emu"))
+    check("batched matmul is not a plain matmul: stays native", "emu_dgemm" not in out and "dot_general" in out)
+    # Emulation alone: the matmul changes, nothing else does.
+    out = run_pass(mix, dict(both, DS_ELEMENTWISE="0"))
+    check("DS_ELEMENTWISE=0: emu_dgemm call", "emu_dgemm" in out, out[:300])
+    check("DS_ELEMENTWISE=0: no DS split (no reduce_precision, no f32 values)",
+          "reduce_precision" not in out and "xf32" not in out)
+    n_mul = lambda t: t.count("stablehlo.multiply")
+    check("DS_ELEMENTWISE=0: the elementwise multiply is unchanged (1)", n_mul(out) == 1,
+          f"multiply count {n_mul(out)}")
+    out = run_pass(mix, dict(both, DS_MATMUL="emu"))
+    check("DS + emu: elementwise ops DS (reduce_precision split present) and emu_dgemm",
+          "reduce_precision" in out and "emu_dgemm" in out)
+
+
+GPU_CHILD = r"""
+import json, os, sys, time
+os.environ["JAX_ENABLE_X64"] = "1"
+import numpy as np, jax, jax.numpy as jnp
+n, which = int(sys.argv[1]), sys.argv[2]
+rng = np.random.default_rng(5)
+a = rng.standard_normal((n, n)); b = rng.standard_normal((n, n))
+f = {"mm": lambda a, b: a @ b, "mix": lambda a, b: (a * a) @ b + a,
+     "ew": lambda a, b: a * b + a / (b * b + 1.0)}[which]
+ref = {"mm": lambda: a @ b, "mix": lambda: (a * a) @ b + a,
+       "ew": lambda: a * b + a / (b * b + 1.0)}[which]()
+g = jax.jit(f); A, B = jnp.asarray(a), jnp.asarray(b)
+y = np.asarray(g(A, B))
+print(json.dumps({"err": float(np.linalg.norm(y - ref) / np.linalg.norm(ref)),
+                  "y_head": y.ravel()[:4096].tolist()}))
+"""
+
+
+def gpu_run(n, which, env_extra):
+    env = {k: v for k, v in os.environ.items() if not (k.startswith("DS_") and k != "DS_STRICT")}
+    env.update(env_extra)
+    r = subprocess.run([sys.executable, "-c", GPU_CHILD, str(n), which], env=env,
+                       capture_output=True, text=True)
+    out = r.stdout.strip().splitlines()
+    if r.returncode != 0 or not out:
+        return None, r.stderr[-600:]
+    return json.loads(out[-1]), r.stderr
+
+
+def gpu():
+    print("\n[Section 3: GPU numerical]\n")
+    if not os.environ.get("PJRT_NAMES_AND_LIBRARY_PATHS"):
+        skip("all GPU tests", "PJRT plugin not configured")
+        return
+    configs = [("native f64", {"DS_BYPASS": "1"}), ("DS (DS kernel)", {}),
+               ("DS + emu", {"DS_MATMUL": "emu"}), ("DS + cuBLAS FFI", {"DS_MATMUL": "cublas"}),
+               ("emu alone", {"DS_ELEMENTWISE": "0"})]
+    for which in ("mm", "mix"):
+        for n in (512, 2048):
+            for name, env in configs:
+                d, err = gpu_run(n, which, env)
+                if d is None:
+                    check(f"{which} n={n} {name}: ran", False, err)
+                    continue
+                if name == "DS + emu" or name == "emu alone":
+                    registered = "emulated DGEMM (cuBLAS) registered" in err
+                    if not registered:
+                        skip(f"{which} n={n} {name}", "emu_dgemm not registered (see plugin log)")
+                        continue
+                bound = 1e-12 if name.startswith("DS (") else 1e-13
+                check(f"{which} n={n} {name}: rel err {d['err']:.2e} < {bound:g}", d["err"] < bound)
+    ref, _ = gpu_run(512, "ew", {"DS_BYPASS": "1"})
+    alone, err = gpu_run(512, "ew", {"DS_ELEMENTWISE": "0"})
+    if ref and alone:
+        check("emu alone, elementwise-only program: bitwise equal to native f64",
+              ref["y_head"] == alone["y_head"])
+    else:
+        check("emu alone, elementwise-only program: ran", False, err)
+
+
+if __name__ == "__main__":
+    structural()
+    gpu()
+    print()
+    if _failures:
+        print(f"{len(_failures)} FAILED:")
+        for f in _failures:
+            print(f"  - {f}")
+        sys.exit(1)
+    print("All emulated-DGEMM backend tests passed.")

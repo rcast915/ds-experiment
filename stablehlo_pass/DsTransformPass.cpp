@@ -29,7 +29,9 @@
 //   stablehlo.maximum/minimum → built from ds_compare + select
 //   stablehlo.dot_general (f64, A[M,K]@B[K,N]) → custom_call @ds_gemm, the
 //                         DS matmul kernel in cpp/ds_gemm, when the plugin
-//                         has registered it; otherwise native f64
+//                         has registered it; otherwise native f64. DS_MATMUL
+//                         selects cuBLAS FP64 emulation instead (custom_call
+//                         @emu_dgemm, cpp/emu_gemm): see pickMatmul.
 //   func entry args     → split into (hi, lo) via emitFromFloat
 //   func return values  → recombined via emitToFloat
 //
@@ -1029,6 +1031,36 @@ static Value emitToFloat(OpBuilder& bld, Location loc,
     return bld.create<stablehlo::AddOp>(loc, hi_cast, lo_cast);
 }
 
+// f64 C[M,N] = A[M,K] @ B[K,N] through the FFI target "emu_dgemm"
+// (cpp/emu_gemm, registered by the plugin): cuBLAS DGEMM on its own handle,
+// with FP64 emulation when `emulate`. Row-major operands and result; cuBLAS
+// keeps its own workspace (ws_mb = 0: giving it XLA scratch failed in the
+// spike, tests/spike_emu_ffi.py).
+static Value emitEmuDgemmCall(OpBuilder& bld, Location loc, Value a, Value b,
+                              Type resultType, bool emulate) {
+    MLIRContext* ctx = bld.getContext();
+    auto rowMajor = DenseIntElementsAttr::get(
+        RankedTensorType::get({2}, IndexType::get(ctx)), ArrayRef<int64_t>{1, 0});
+    SmallVector<Attribute> inLayouts(2, rowMajor);
+    SmallVector<Attribute> outLayouts(1, rowMajor);
+    SmallVector<NamedAttribute> config = {
+        bld.getNamedAttr("emulate", bld.getI64IntegerAttr(emulate ? 1 : 0)),
+        bld.getNamedAttr("ws_mb", bld.getI64IntegerAttr(0)),
+    };
+    SmallVector<NamedAttribute> attrs = {
+        bld.getNamedAttr("call_target_name", bld.getStringAttr("emu_dgemm")),
+        bld.getNamedAttr("api_version",
+            stablehlo::CustomCallApiVersionAttr::get(
+                ctx, stablehlo::CustomCallApiVersion::API_VERSION_TYPED_FFI)),
+        bld.getNamedAttr("backend_config", bld.getDictionaryAttr(config)),
+        bld.getNamedAttr("operand_layouts", bld.getArrayAttr(inLayouts)),
+        bld.getNamedAttr("result_layouts", bld.getArrayAttr(outLayouts)),
+    };
+    auto call = bld.create<stablehlo::CustomCallOp>(loc, TypeRange{resultType},
+                                                    ValueRange{a, b}, attrs);
+    return call->getResult(0);
+}
+
 // ── Pass ─────────────────────────────────────────────────────────────────────
 
 struct DsTransformPass
@@ -1071,6 +1103,41 @@ struct DsTransformPass
     // "ds_gemm". Only then may the pass emit calls to it; otherwise f64
     // matmuls fall back to native f64.
     bool dsGemmKernel = false;
+
+    // f64 matmul backend (plain A[M,K]@B[K,N] only; other forms run native):
+    //   DS_MATMUL=ds      (default) the DS kernel if registered, else native
+    //   DS_MATMUL=emu     cuBLAS FP64 emulation via FFI target "emu_dgemm"
+    //   DS_MATMUL=cublas  the same FFI call with emulation off (plain DGEMM),
+    //                     to compare the FFI path itself with XLA's matmul
+    //   DS_MATMUL=native  XLA's own f64 matmul
+    //   DS_MATMUL=auto    emu when (M*N*K)^(1/3) >= DS_EMU_MIN_N (default
+    //                     1536), the DS kernel below it
+    // emu/cublas need the plugin to have registered the target
+    // (DS_EMU_GEMM_AVAILABLE=1); without it they fall back like ds.
+    // DS_ELEMENTWISE=0: "emulation alone" -- rewrite only f64 matmuls (to
+    // the DS_MATMUL backend, emu by default) and leave every other op native.
+    bool emuGemm = false;
+    std::string matmulMode = "ds";
+    double emuMinN = 1536;
+    bool elementwise = true;
+
+    enum class MatmulBackend { Native, DsKernel, Emu, Cublas };
+    MatmulBackend pickMatmul(stablehlo::DotGeneralOp dot) const {
+        if (!isPlainMatmul(dot)) return MatmulBackend::Native;
+        if (matmulMode == "native") return MatmulBackend::Native;
+        if (emuGemm) {
+            if (matmulMode == "emu") return MatmulBackend::Emu;
+            if (matmulMode == "cublas") return MatmulBackend::Cublas;
+            if (matmulMode == "auto") {
+                auto lt = cast<RankedTensorType>(dot.getLhs().getType());
+                auto rt = cast<RankedTensorType>(dot.getRhs().getType());
+                double work = double(lt.getDimSize(0)) * double(lt.getDimSize(1)) *
+                              double(rt.getDimSize(1));
+                if (work >= emuMinN * emuMinN * emuMinN) return MatmulBackend::Emu;
+            }
+        }
+        return (dsGemmKernel && elementwise) ? MatmulBackend::DsKernel : MatmulBackend::Native;
+    }
 
     // Values computed natively in f64 (matmuls kept as native f64) whose DS
     // pair is only a split of that native value. Returned as-is at
@@ -1433,8 +1500,32 @@ struct DsTransformPass
                 // pair (f64-class accuracy, ~5e-14 at 2048^2), so the ops
                 // that follow use it directly. Batched or transposed forms
                 // fall through to native f64 below.
-                if (f64Result && !f32AccurateF64Matmul && dsGemmKernel &&
-                    isPlainMatmul(dotOp)) {
+                MatmulBackend backend = (f64Result && !f32AccurateF64Matmul)
+                                            ? pickMatmul(dotOp) : MatmulBackend::Native;
+
+                // Emulated (or plain cuBLAS) DGEMM: recombine the operands to
+                // f64, call emu_dgemm, split its f64 result back into a DS
+                // pair. The call replaces every use of the original result
+                // (so a returned or fallback-consumed product is not also
+                // computed natively), and is marked native so func.return
+                // passes it through unrounded.
+                if (backend == MatmulBackend::Emu || backend == MatmulBackend::Cublas) {
+                    auto [a_hi, a_lo] = dsMap[dotOp.getLhs()];
+                    auto [b_hi, b_lo] = dsMap[dotOp.getRhs()];
+                    Value A = emitToFloat(b, loc, a_hi, a_lo, dotOp.getLhs().getType());
+                    Value B = emitToFloat(b, loc, b_hi, b_lo, dotOp.getRhs().getType());
+                    Value c = emitEmuDgemmCall(b, loc, A, B, dotOp.getResult().getType(),
+                                               backend == MatmulBackend::Emu);
+                    dotOp.getResult().replaceAllUsesWith(c);
+                    OpBuilder bPost(op->getContext());
+                    bPost.setInsertionPointAfter(c.getDefiningOp());
+                    dsMap[c] = emitFromFloat(bPost, loc, c);
+                    nativeValues.insert(c);
+                    toErase.push_back(op);
+                    continue;
+                }
+
+                if (backend == MatmulBackend::DsKernel) {
                     auto [a_hi, a_lo] = dsMap[dotOp.getLhs()];
                     auto [b_hi, b_lo] = dsMap[dotOp.getRhs()];
                     auto cTy = toF32Type(
@@ -1758,6 +1849,33 @@ struct DsTransformPass
         f32AccurateF64Matmul = fm && std::string(fm) == "1";
         const char* gk = std::getenv("DS_GEMM_KERNEL_AVAILABLE");
         dsGemmKernel = gk && std::string(gk) == "1";
+        const char* eg = std::getenv("DS_EMU_GEMM_AVAILABLE");
+        emuGemm = eg && std::string(eg) == "1";
+        const char* ew = std::getenv("DS_ELEMENTWISE");
+        elementwise = !(ew && std::string(ew) == "0");
+        const char* mm = std::getenv("DS_MATMUL");
+        matmulMode = mm ? std::string(mm) : std::string(elementwise ? "ds" : "emu");
+        if (const char* mn = std::getenv("DS_EMU_MIN_N")) emuMinN = std::atof(mn);
+
+        // Emulation alone (DS_ELEMENTWISE=0): only plain f64 matmuls change,
+        // to the emu_dgemm call on their original operands; nothing is split
+        // into DS pairs, so every other op runs exactly as written.
+        if (!elementwise) {
+            SmallVector<stablehlo::DotGeneralOp> dots;
+            func.walk([&](stablehlo::DotGeneralOp d) { dots.push_back(d); });
+            for (auto dot : dots) {
+                auto rt = dyn_cast<RankedTensorType>(dot.getResult().getType());
+                if (!rt || !rt.getElementType().isF64()) continue;
+                MatmulBackend m = pickMatmul(dot);
+                if (m != MatmulBackend::Emu && m != MatmulBackend::Cublas) continue;
+                OpBuilder b(dot);
+                Value c = emitEmuDgemmCall(b, dot.getLoc(), dot.getLhs(), dot.getRhs(),
+                                           dot.getResult().getType(), m == MatmulBackend::Emu);
+                dot.getResult().replaceAllUsesWith(c);
+                dot->erase();
+            }
+            return;
+        }
         // Snapshot the program's own ops BEFORE convertFuncArgs inserts the
         // argument splits, so the walk below never treats the pass's own
         // converts / reduce_precision as user ops (it would both mis-report

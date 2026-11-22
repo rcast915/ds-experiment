@@ -17,7 +17,7 @@ jax=$(python3 -c 'import jax; print(jax.__version__)' 2>/dev/null) \
 mlir=$(ls -l --time-style=+%s /opt/mlir/bin/mlir-opt 2>/dev/null | awk '{print $6}')"
 if [ "$(cat "$STAMP" 2>/dev/null)" != "$want" ]; then
     echo "[ds_setup] Toolchain changed ($(cat "$STAMP" 2>/dev/null || echo none) -> $want): clearing build directories"
-    rm -rf pjrt_plugin/build stablehlo_pass/build cpp/ds_gemm/build/ffi cpp/build
+    rm -rf pjrt_plugin/build stablehlo_pass/build cpp/ds_gemm/build/ffi cpp/emu_gemm/build cpp/build
     echo "$want" > "$STAMP"
 fi
 
@@ -44,6 +44,13 @@ if cmake -GNinja -S cpp/ds_gemm -B cpp/ds_gemm/build/ffi > /dev/null && ninja -C
     echo "  OK: cpp/ds_gemm/build/ffi/libds_gemm_ffi.so"
 else
     echo "  WARNING: build failed; f64 matmuls will run as native f64"
+fi
+
+echo "[ds_setup] Step 2c: build emulated DGEMM library (cpp/emu_gemm, cuBLAS FP64 emulation)"
+if cmake -GNinja -S cpp/emu_gemm -B cpp/emu_gemm/build > /dev/null && ninja -C cpp/emu_gemm/build; then
+    echo "  OK: cpp/emu_gemm/build/libemu_dgemm_ffi.so"
+else
+    echo "  WARNING: build failed; DS_MATMUL=emu/cublas/auto will fall back to the DS kernel or native f64"
 fi
 
 echo "[ds_setup] Step 3: verify"

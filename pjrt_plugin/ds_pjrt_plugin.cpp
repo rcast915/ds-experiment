@@ -43,6 +43,8 @@ static const char* DS_FFI_OPT_BINARY =
     "/src/ds_experiment/stablehlo_pass/build/mlir-ds-ffi-opt";
 static const char* DS_GEMM_FFI_LIB =
     "/src/ds_experiment/cpp/ds_gemm/build/ffi/libds_gemm_ffi.so";
+static const char* EMU_GEMM_FFI_LIB =
+    "/src/ds_experiment/cpp/emu_gemm/build/libemu_dgemm_ffi.so";
 
 static bool use_ffi_pass() { const char* m = getenv("DS_PASS_MODE"); return m && std::string(m)=="ffi"; }
 static bool bypass_pass()  { const char* b = getenv("DS_BYPASS");    return b && std::string(b)=="1"; }
@@ -310,12 +312,11 @@ static void print_pjrt_error(const PJRT_Api* api, PJRT_Error* err, const char* w
     api->PJRT_Error_Destroy(&d);
 }
 
-static void register_ds_gemm(const PJRT_Api* api) {
-    const char* mode = getenv("DS_GEMM_KERNEL");
-    if (mode && std::string(mode) == "0") {
-        fprintf(stderr, "[ds_pjrt] DS matmul kernel disabled (DS_GEMM_KERNEL=0)\n");
-        return;
-    }
+// Register one FFI handler from a shared library with the real backend, as
+// `target`; on success set `avail_env`=1 so mlir-ds-opt (spawned with
+// `environ`) may emit calls to it. `what` names it in the log.
+static bool register_ffi_target(const PJRT_Api* api, const char* lib_path, const char* symbol,
+                                const char* target, const char* avail_env, const char* what) {
     int major = 0, minor = 0;   // for the log only
     cudaDeviceGetAttribute(&major, cudaDevAttrComputeCapabilityMajor, 0);
     cudaDeviceGetAttribute(&minor, cudaDevAttrComputeCapabilityMinor, 0);
@@ -327,25 +328,24 @@ static void register_ds_gemm(const PJRT_Api* api) {
         }
     }
     if (!ffi_ext) {
-        fprintf(stderr, "[ds_pjrt] DS matmul kernel not registered: backend has no PJRT FFI extension\n");
-        return;
+        fprintf(stderr, "[ds_pjrt] %s not registered: backend has no PJRT FFI extension\n", what);
+        return false;
     }
     if (ffi_ext->base.struct_size < PJRT_FFI_Extension_STRUCT_SIZE || !ffi_ext->register_handler) {
-        fprintf(stderr, "[ds_pjrt] DS matmul kernel not registered: backend's FFI extension "
-                        "has no register_handler (struct_size %zu)\n", ffi_ext->base.struct_size);
-        return;
+        fprintf(stderr, "[ds_pjrt] %s not registered: backend's FFI extension "
+                        "has no register_handler (struct_size %zu)\n", what, ffi_ext->base.struct_size);
+        return false;
     }
-    void* lib = dlopen(DS_GEMM_FFI_LIB, RTLD_NOW | RTLD_LOCAL);
+    void* lib = dlopen(lib_path, RTLD_NOW | RTLD_LOCAL);
     if (!lib) {
-        fprintf(stderr, "[ds_pjrt] DS matmul kernel not registered: %s\n", dlerror());
-        return;
+        fprintf(stderr, "[ds_pjrt] %s not registered: %s\n", what, dlerror());
+        return false;
     }
-    void* handler = dlsym(lib, "DsGemm");
+    void* handler = dlsym(lib, symbol);
     if (!handler) {
-        fprintf(stderr, "[ds_pjrt] DS matmul kernel not registered: no DsGemm symbol\n");
-        return;
+        fprintf(stderr, "[ds_pjrt] %s not registered: no %s symbol\n", what, symbol);
+        return false;
     }
-    static const char* target = "ds_gemm";
     for (const char* platform : {"CUDA", "cuda", "gpu"}) {
         PJRT_FFI_Register_Handler_Args args;
         memset(&args, 0, sizeof(args));
@@ -358,13 +358,40 @@ static void register_ds_gemm(const PJRT_Api* api) {
         args.traits = static_cast<PJRT_FFI_Handler_TraitsBits>(0);
         PJRT_Error* err = ffi_ext->register_handler(&args);
         if (!err) {
-            setenv("DS_GEMM_KERNEL_AVAILABLE", "1", 1);
-            fprintf(stderr, "[ds_pjrt] DS matmul kernel registered (target ds_gemm, platform %s; "
-                            "GPU compute capability %d.%d)\n", platform, major, minor);
-            return;
+            setenv(avail_env, "1", 1);
+            fprintf(stderr, "[ds_pjrt] %s registered (target %s, platform %s; "
+                            "GPU compute capability %d.%d)\n", what, target, platform, major, minor);
+            return true;
         }
         print_pjrt_error(api, err, "register_handler failed");
     }
+    return false;
+}
+
+static void register_ds_gemm(const PJRT_Api* api) {
+    const char* mode = getenv("DS_GEMM_KERNEL");
+    if (mode && std::string(mode) == "0") {
+        fprintf(stderr, "[ds_pjrt] DS matmul kernel disabled (DS_GEMM_KERNEL=0)\n");
+        return;
+    }
+    register_ffi_target(api, DS_GEMM_FFI_LIB, "DsGemm", "ds_gemm",
+                        "DS_GEMM_KERNEL_AVAILABLE", "DS matmul kernel");
+}
+
+// The f64 GEMM through cuBLAS (cpp/emu_gemm), FFI target "emu_dgemm": with
+// the attribute emulate=1 it runs cuBLAS's FP64 emulation (Ozaki scheme) on
+// its own handle, emulate=0 plain cuBLAS DGEMM. XLA cannot reach emulation by
+// itself (tests/probe_xla_emulation.py: not taken from JAX in any
+// configuration). Sets DS_EMU_GEMM_AVAILABLE=1; the pass only uses it when
+// DS_MATMUL selects it. DS_EMU_GEMM=0 skips the registration.
+static void register_emu_gemm(const PJRT_Api* api) {
+    const char* mode = getenv("DS_EMU_GEMM");
+    if (mode && std::string(mode) == "0") {
+        fprintf(stderr, "[ds_pjrt] emulated DGEMM disabled (DS_EMU_GEMM=0)\n");
+        return;
+    }
+    register_ffi_target(api, EMU_GEMM_FFI_LIB, "EmuDgemm", "emu_dgemm",
+                        "DS_EMU_GEMM_AVAILABLE", "emulated DGEMM (cuBLAS)");
 }
 
 // Boilerplate PJRT Proxy Initialization
@@ -397,7 +424,10 @@ extern "C" const PJRT_Api* GetPjrtApi() {
         real_attributes_fn = ds_api.PJRT_Plugin_Attributes;
         if (real_attributes_fn) ds_api.PJRT_Plugin_Attributes = ds_attributes_wrapper;
 
-        if (!bypass_pass()) register_ds_gemm(real_api);
+        if (!bypass_pass()) {
+            register_ds_gemm(real_api);
+            register_emu_gemm(real_api);
+        }
 
         initialized = true;
         fprintf(stderr, "[ds_pjrt] Proxy initialized\n");

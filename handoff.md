@@ -68,7 +68,7 @@ previous code version.
 | Black-Scholes error vs exact reference, 2 sizes on Blackwell | ✅ 16M and 64M (§5.1) |
 | Op counts for the FMA paragraph (were 17/product, 3,094 / 2,057) | ⏳ `tests/count_ds_ops.py` in `run_prefreeze.sh` |
 | Normalization of each op's output on the GPU | ⏳ `tests/check_normalized.py` (NumPy answer in §5.2) |
-| Emulated-DGEMM backend in the pass + emulation-alone mode | ☐ biggest code item. Only the spike exists: `cpp/emu_gemm/`, `tests/spike_emu_ffi.py`, `tests/probe_xla_emulation.py`, `tests/run_cublas_emulation*.sh`; results on Stravinsky in `results/*emu*` (not copied here) |
+| Emulated-DGEMM backend in the pass + emulation-alone mode | ⏳ written 2026-11-22 (`DS_MATMUL`, `DS_ELEMENTWISE=0`, FFI target `emu_dgemm`; `tests/test_emu_gemm.py`, `tests/bench_matmul_backends.py`, `tests/run_emu.sh`); first GPU run pending. Spike results in §5.7 |
 | Gaussian-kernel workload | ☐ size it first (element-wise share, where f32 fails), then build it. Ask whether it needs erfc |
 | Freeze: tag the commit | ☐ after the items above |
 | Gate per GPU: strict-mode version log, executed FP64 and FFMA counts (Nsight), coverage | ☐ build `tests/run_gate.sh`. This XLA writes no PTX/LLVM IR with `--xla_dump_to`, so use `ncu` metrics |
@@ -183,6 +183,9 @@ So a fallback in an f64 program is native f64, not f32, at native-f64 cost.
 | `DS_MUL_RENORM=0` | pass | drop the multiply's Fast2Sum (A/B only) |
 | `DS_ADD_RENORM=1` | pass | Fast2Sum at the end of add (pending decision) |
 | `DS_GEMM_KERNEL=0` | plugin | don't register the DS matmul kernel |
+| `DS_MATMUL=ds\|emu\|cublas\|native\|auto` | pass | f64 plain-matmul backend: DS kernel (default), cuBLAS FP64 emulation via FFI `emu_dgemm` (`cpp/emu_gemm`), the same call without emulation, XLA native, or auto (emu when (MNK)^(1/3) ≥ `DS_EMU_MIN_N`, default 1536 until the head-to-head sets it) |
+| `DS_ELEMENTWISE=0` | pass | "emulation alone": only f64 matmuls change (to `DS_MATMUL`, default emu); everything else native f64 |
+| `DS_EMU_GEMM=0` | plugin | don't register `emu_dgemm` |
 | `DS_F32_MATMUL=1` | pass | old f32-accurate 4-GEMM matmul |
 | `DS_FAKE_FMA_TIMING=1` | pass | FMA-cost stand-in for two_prod. **Results wrong, timing only** |
 | `DS_PASS_MODE=ffi`, `DS_TEST_PASSTHROUGH=1` | plugin | debug paths |
@@ -261,6 +264,16 @@ A pair is normalized when hi == RN(hi + lo).
   - Purification: 3.95× at n = 4096.
   - Matmul: 2.86× at 2048² (H§17).
 - **H100:** DS is slower than f64 everywhere, being the control.
+
+### 5.7 FP64 emulation spikes (Blackwell, 2026-11-13 and -19)
+
+| n | native DGEMM | cuBLAS emulated, standalone | via our FFI call in JAX | XLA f64 matmul | DS kernel + split |
+|---|---|---|---|---|---|
+| 1024 | 1.560 ms | 0.738 ms (2.1×) | 1.467 ms (1.75× vs FFI native) | 2.249 ms | 0.532 ms |
+| 2048 | 11.305 ms | 2.118 ms (5.3×) | 2.561 ms (4.9×) | 11.040 ms | 2.917 ms |
+| 4096 | 90.274 ms | 10.735 ms (8.4×) | 8.357 ms (11.0×) | 80.388 ms | 22.139 ms |
+
+Emulation error 6–8e-16 (vs NumPy f64, through JAX), DS kernel 4–8e-14. Emulation is slower than the DS kernel at 1024 (0.72×), faster from 2048 (1.4×) to 4096 (2.1×): complementary, threshold between 1024 and 2048. JAX/XLA cannot reach emulation itself (`probe_xla_emulation.py`: `CUBLAS_EMULATE_DOUBLE_PRECISION` with Triton GEMM off gives ≤1.14×, criterion 1.5×, in every configuration), hence our own FFI call; it confines emulation to its own handle (XLA's matmul beside it bitwise unchanged). Giving cuBLAS 1 GiB of XLA scratch as workspace fails, with and without preallocation; cuBLAS's own workspace works (the backend uses that). Files on Stravinsky: `results/*cublas-emu_stravinsky-1113-1812*`, `*emu-ffi-spike_stravinsky-1119-2246*`, `*xla-emu-probe_stravinsky-1119-22{14,24}*`.
 
 ## 6. Pitfalls
 
