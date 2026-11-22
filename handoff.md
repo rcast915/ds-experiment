@@ -7,15 +7,26 @@ source for implementation details; this file holds what the code doesn't say.
 
 ---
 
-## 0. Where we left off (2026-11-22, ~20:45 UTC)
+## 0. Where we left off (2026-11-22, ~22:15 UTC)
 
-**Gaussian workload done for the pre-freeze stage.** The new `auto` rule
-(`428a664`: emu only if (MNK)^(1/3) ≥ 1536, K ≥ 256, M, N ≥ 512; eager) was
-re-timed on the Blackwell (`gauss_time2_stravinsky.out`, 20:07–20:35 UTC,
-clean): DS auto is now the best DS option in all 9 shapes (within 2% of
-"DS kernel only" at 4096/256), and beats the best emulation-alone result in
-every shape, by 1.06–2.04× (§5.10). A reply to the reviewer was drafted in
-the session; if Ray hasn't sent it, regenerate it from §5.10.
+**Code is ready to freeze.** The reviewer's pre-freeze code items are done
+(commit after `af0f5cf`, see `git log`):
+- **erfc fixed** (`pjrt_plugin/jax_plugin_ds`, linked by `ds_setup.sh` as
+  `jax_plugins/ds_lowering`): JAX 0.12.1 lowers `lax.fmuladd` (fusion
+  *permitted*) to `stablehlo.fma`, absent from StableHLO 1.16.3, so JAX's own
+  serializer failed ("Failed to serialize StableHLO to plugin version 1.16.3")
+  before the plugin saw the program. When the DS plugin is loaded, fmuladd is
+  now lowered as multiply + add. erfc is DS-transformed: 2.46e-14 (f64
+  6.5e-16, f32 3.3e-7), strict OK. `lax.fma` itself still can't serialize.
+- **`DS_MATMUL=auto` is the default** (reviewer agreed). Benchmarks/tests that
+  mean the DS kernel now set `DS_MATMUL=ds` explicitly; purification has an
+  extra "DS auto" row.
+- **`tests/run_gate.sh`** (+ `gate_strict.py`, `gate_profile.py`): version /
+  frozen-tag log, test suites, strict mode on every paper workload, coverage,
+  Nsight executed FP64/FP32/FFMA counts. **Passes on the H100** (job 65127,
+  §5.11). Also `tests/run_cmd.sh` for one-off diagnostics (`DS_CMD=...`).
+
+**Next (§0.2):** Ray tags the freeze; then the frozen runs.
 
 ### 0.1 What was done on 2026-11-22
 
@@ -47,21 +58,25 @@ the session; if Ray hasn't sent it, regenerate it from §5.10.
    the elementwise part (norms), not from the Gram product as the reviewer
    had assumed.
 
-### 0.2 Next (pre-freeze)
+### 0.2 Next: freeze, then frozen runs
 
-1. Ray sends the reviewer reply (shape pair proposed: n = 16384, m = 64 and
-   m = 4096). Wait for the reviewer's agreement on shapes.
-2. erfc (§0.3 item 5).
-3. Ray's decisions: `auto` as the default (§0.3 item 6 — now better
-   supported: it is never worse than the DS kernel by more than ~2% here);
-   whether the workload needs erfc; the GPU-busy guard.
-4. Freeze (tag), `tests/run_gate.sh`, post-freeze runs.
-
-Minor, optional: in emulation-alone mode (`DS_ELEMENTWISE=0`) `auto` uses the
-same cut-offs, but there the alternative is native f64, not the DS kernel, so
-it stays native where eager emu would still win (m = 256: 1.00× vs 2.0×
-forced). For the paper, report the better of the two emulation-alone rows as
-the baseline (conservative); retune only if the paper needs one rule for both.
+1. **Tag** (Ray's go): `git tag -a pasc27-freeze -m "PASC27 frozen build" && git push origin pasc27-freeze`.
+   `run_gate.sh` prints `frozen : YES` only on a clean, tagged HEAD. Any later
+   code change = a new tag and rerun of what it affects.
+2. **Blackwell (Stravinsky, Ray), on the tag**, one job at a time, `nvidia-smi` empty first:
+   - `tests/run_gate.sh` (gate; also confirms ncu works there)
+   - `tests/run_purification.sh` (four-way + DS auto; not yet run on Blackwell)
+   - per-op accuracy table, range sweep, Black-Scholes (`run_prefreeze.sh`
+     / `run_full.sh` — check which scripts produce the paper's per-op table)
+   - `tests/run_gauss.sh` with `GAUSS_TIME_N="16384" GAUSS_TIME_M="64 4096"`
+     (the paper pair) and the accuracy section
+   - `tests/run_emu.sh` (matmul backend table; DS column now = `DS_MATMUL=ds`)
+3. **H100 control (agent can run here)**, on the tag: gate (rerun on the tag),
+   purification, Gaussian (`run_gauss.sh`), Black-Scholes.
+4. **L40S** when it arrives: driver ratio, node overhead, gate, same as
+   Blackwell. Recheck the matmul cut-offs there (they were measured on the
+   Blackwell only).
+5. Reviewer is doing the length cut; Ray does citations.
 
 ### 0.3 To-do before the freeze (reviewer agreed: Gaussian workload → freeze once → all numbers from the frozen build)
 
@@ -71,11 +86,12 @@ the baseline (conservative); retune only if the paper needs one rule for both.
 | 2 | Size it: elementwise share of native f64 time | ✅ Blackwell: 28–31% at m = 64 (n ≥ 8192), 9–22% at m = 256, 1–6% at m = n/4 (§5.10) |
 | 3 | Rectangular threshold on the Gram product | ✅ measured, rule changed (`428a664`), re-timed: auto best in 9/9 (§5.10) |
 | 4 | Force-emulation flag | ✅ `DS_MATMUL=emu-eager` |
-| 5 | Fix erfc (`vhlo.fma_v1` not in StableHLO 1.16.3?; first get the exact error with `CHECK_FALLBACK_ONLY=erfc tests/check_fallback.py`) | ☐ not started |
-| 6 | **Decision for Ray:** make `DS_MATMUL=auto` (speed threshold) the default? Today unset = `ds` (DS kernel at every size). The reviewer assumes the threshold is the default. One-line change in `DsTransformPass.cpp` (`matmulMode = ... "ds"`), but it changes default-mode results above 1536 (e.g. purification n = 4096) | ☐ asked, no answer |
+| 5 | Fix erfc | ✅ fmuladd lowered as mul+add on the JAX side (§0) |
+| 6 | `DS_MATMUL=auto` the default | ✅ (reviewer: yes) |
 | 7 | Whether the Gaussian workload needs erfc | ☐ ask Ray |
 | 8 | Offered, not answered: GPU-busy guard in `submit_blackwell.sh`/`submit_apptainer.sh` (now clearly useful: Stravinsky is shared); "emulated?" column in `bench_matmul_backends.py`; per-process memory column | ☐ |
-| 9 | Then: tag the freeze → `tests/run_gate.sh` → post-freeze Blackwell/H100 runs (incl. four-way purification on Blackwell, not yet done) → L40S (week of 23 Nov) | ☐ |
+| 9 | Gate script | ✅ `tests/run_gate.sh`, passes on the H100 |
+| 10 | Tag the freeze → frozen runs (§0.2) | ☐ Ray's go |
 
 Untracked junk in the repo root (`NaN`, `double-single-libm-main/`): ask Ray
 before deleting.
@@ -205,6 +221,8 @@ JAX 0.12.1, pass pinned to StableHLO 1.16.3. Every job script takes
   coverage probe, accuracy on clustered points, sizing, timing, Gram
   threshold (`GAUSS_*` env, see the docstring). `run_gauss_probe.sh` runs
   only `check_gauss_coverage.py` (+ regression with `DS_GAUSS_REGRESSION=1`).
+- `run_gate.sh` — the per-GPU gate (§0, §5.11); `run_cmd.sh` — build, then
+  run `$DS_CMD` (one-off diagnostics).
 - `run_split_ab.sh` — two builds A/B; also has `DS_AB_HLO=1`, `DS_AB_NCU=1`
   and `DS_AB_FUSELOG=1` modes.
 
@@ -263,7 +281,7 @@ So a fallback in an f64 program is native f64, not f32, at native-f64 cost.
 | `DS_MUL_RENORM=0` | pass | drop the multiply's Fast2Sum (A/B only) |
 | `DS_ADD_RENORM=0` | pass | drop the add's final Fast2Sum (A/B only) |
 | `DS_GEMM_KERNEL=0` | plugin | don't register the DS matmul kernel |
-| `DS_MATMUL=ds\|emu\|emu-eager\|cublas\|native\|auto` | pass | f64 plain-matmul backend: DS kernel (default), cuBLAS FP64 emulation via FFI `emu_dgemm` (`cpp/emu_gemm`; cuBLAS's heuristic may decline a size), emulation forced at every size (`emu-eager`: eager strategy on the call's own handle, `emulate = 2`), the same call without emulation, XLA native, or auto (emu, eager strategy, when (MNK)^(1/3) ≥ `DS_EMU_MIN_N` = 1536 **and** K ≥ `DS_EMU_MIN_K` = 256 **and** M, N ≥ `DS_EMU_MIN_MN` = 512; else the DS kernel) |
+| `DS_MATMUL=ds\|emu\|emu-eager\|cublas\|native\|auto` | pass | f64 plain-matmul backend (**default `auto`**; `emu` when `DS_ELEMENTWISE=0`): DS kernel, cuBLAS FP64 emulation via FFI `emu_dgemm` (`cpp/emu_gemm`; cuBLAS's heuristic may decline a size), emulation forced at every size (`emu-eager`: eager strategy on the call's own handle, `emulate = 2`), the same call without emulation, XLA native, or auto (emu, eager strategy, when (MNK)^(1/3) ≥ `DS_EMU_MIN_N` = 1536 **and** K ≥ `DS_EMU_MIN_K` = 256 **and** M, N ≥ `DS_EMU_MIN_MN` = 512; else the DS kernel) |
 | `DS_ELEMENTWISE=0` | pass | "emulation alone": only f64 matmuls change (to `DS_MATMUL`, default emu); everything else native f64 |
 | `DS_EMU_GEMM=0` | plugin | don't register `emu_dgemm` |
 | `DS_F32_MATMUL=1` | pass | old f32-accurate 4-GEMM matmul |
@@ -327,7 +345,8 @@ A pair is normalized when hi == RN(hi + lo).
   absolute error near x = 1).
 - **Fallback to native f64:** log1p, expm1, tanh, sin, cos, pow, rsqrt.
   Their error equals f64's exactly, and strict mode aborts on them.
-- **erfc:** fails to compile through the plugin. Open.
+- **erfc:** transformed since 2026-11-22 (JAX-side fmuladd lowering, §0):
+  DS 2.46e-14, f64 6.5e-16, f32 3.3e-7; strict OK.
 
 ### 5.5 Native f32 primitives (H100, vs the correctly rounded result = f64 result rounded once)
 
@@ -459,6 +478,22 @@ DS kernel 0.16–9.0 (grows with d). Default-strategy emu = native (declined, bi
   5–16×, only 5–9% above emulation alone. Reporting both regimes shows the
   complementarity; n = 16384, m = 64 and m = 4096 are the cleanest pair.
 
+### 5.11 Gate, H100 (job 65127, `results/gate_NVIDIA-H100-80GB-HBM3_65127.txt`, unfrozen: `af0f5cf` + the erfc/auto/gate changes)
+
+- All suites pass; strict mode 6/6 (Black-Scholes 1M, purification 1024,
+  Gaussian 4096 m = 64 and m = 1024, matmul 2048 auto→emu, math functions);
+  every program at StableHLO_v1.16.3, no fallback.
+- **Executed instructions** (ncu, one steady-state call, per element):
+  - Black-Scholes 1M, native f64: 165 FP64/option (dadd 34, dmul 45, dfma 86) in 1 kernel.
+  - Black-Scholes 1M, DS: **12 FP64/option, all dadd**, only in the
+    split/recombine kernels; 2,258 FP32/option, **FFMA 0** — XLA contracted
+    none of the DS arithmetic (settles the contraction question on the H100).
+  - Gaussian 4096 m = 64, native f64: 35 FP64/entry (28 dfma in the Gram GEMM).
+  - Gaussian, DS: 0.04 FP64/entry (input/output conversion); 1,271 FP32/entry,
+    FFMA 240/entry (19%) — attributed to the DS matmul kernel (nvcc), not
+    XLA; check per kernel in `results/gate_*_65127/ncu_gauss_DS.csv` if the
+    paper needs it.
+
 ### 5.7 FP64 emulation spikes (Blackwell, 2026-11-13 and -19)
 
 | n | native DGEMM | cuBLAS emulated, standalone | via our FFI call in JAX | XLA f64 matmul | DS kernel + split |
@@ -552,6 +587,12 @@ emu 0.98×, 3.8e-14; emu alone 1.01×, 2.8e-14; f32 5.77×, 7.1e-4
   workspace, or when its heuristic declines (H100 default). Check the
   error column (§5.9), not only test PASS lines.
 
+- **New JAX ops vs the pinned StableHLO 1.16.3:** if JAX lowers something to
+  an op newer than 1.16.3, JAX's serializer fails *before* the plugin runs
+  ("Failed to serialize StableHLO to plugin version 1.16.3"); the plugin's
+  fallback can't catch it. Fix on the JAX side (`pjrt_plugin/jax_plugin_ds`),
+  as for fmuladd → mul+add. `lax.fma` is the known remaining case; an
+  FMA-based two_prod would need the pass upgraded past 1.16.3 (future work).
 - **f64 inputs need `JAX_ENABLE_X64=1`;** without it JAX downcasts before
   the pass sees anything.
 - **Benchmark matmul accuracy with `precision=HIGHEST`.** The default TF32

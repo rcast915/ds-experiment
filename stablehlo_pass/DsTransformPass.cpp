@@ -1902,7 +1902,10 @@ struct DsTransformPass
         const char* ew = std::getenv("DS_ELEMENTWISE");
         elementwise = !(ew && std::string(ew) == "0");
         const char* mm = std::getenv("DS_MATMUL");
-        matmulMode = mm ? std::string(mm) : std::string(elementwise ? "ds" : "emu");
+        // Default: the shape-aware rule (DS kernel for small and skinny
+        // products, eager emulation for large ones). Emulation alone keeps
+        // "emu": there the alternative is native f64, not the DS kernel.
+        matmulMode = mm ? std::string(mm) : std::string(elementwise ? "auto" : "emu");
         if (const char* mn = std::getenv("DS_EMU_MIN_N")) emuMinN = std::atof(mn);
         if (const char* mk = std::getenv("DS_EMU_MIN_K")) emuMinK = std::atof(mk);
         if (const char* mm2 = std::getenv("DS_EMU_MIN_MN")) emuMinMN = std::atof(mm2);

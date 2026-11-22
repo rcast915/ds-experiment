@@ -102,6 +102,10 @@ def structural():
     check("default (DS_MATMUL unset): DS kernel, no emu_dgemm",
           has(out, "@ds_gemm") or has(out, '"ds_gemm"'), out[:200])
     check("default: no emu_dgemm", not has(out, "emu_dgemm"))
+    out = run_pass(mm2k, both)
+    check("default (DS_MATMUL unset) is auto: n=2048 -> emu_dgemm, eager", has(out, "emu_dgemm") and has(out, "emulate = 2"))
+    out = run_pass(mm2k, dict(both, DS_MATMUL="ds"))
+    check("DS_MATMUL=ds: n=2048 -> DS kernel", "ds_gemm" in out and "emu_dgemm" not in out)
     out = run_pass(mm1k, dict(both, DS_MATMUL="emu"))
     check("DS_MATMUL=emu: emu_dgemm call, no dot_general left",
           has(out, "emu_dgemm") and not has(out, "dot_general"), out[:300])
@@ -192,7 +196,7 @@ def gpu():
     if not os.environ.get("PJRT_NAMES_AND_LIBRARY_PATHS"):
         skip("all GPU tests", "PJRT plugin not configured")
         return
-    configs = [("native f64", {"DS_BYPASS": "1"}), ("DS (DS kernel)", {}),
+    configs = [("native f64", {"DS_BYPASS": "1"}), ("DS (DS kernel)", {"DS_MATMUL": "ds"}),
                ("DS + emu", {"DS_MATMUL": "emu"}), ("DS + cuBLAS FFI", {"DS_MATMUL": "cublas"}),
                ("DS + emu-eager", {"DS_MATMUL": "emu-eager"}),
                ("emu alone", {"DS_ELEMENTWISE": "0"}),

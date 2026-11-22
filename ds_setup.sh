@@ -35,6 +35,16 @@ else
     echo "  jax_cuda13_plugin already disabled"
 fi
 
+echo "[ds_setup] Step 1b: JAX-side lowering companion (jax_plugins.ds_lowering: fmuladd as mul+add)"
+DSLOW=/usr/local/lib/python3.12/dist-packages/jax_plugins/ds_lowering
+if [ "$(readlink "$DSLOW" 2>/dev/null)" != "$PWD/pjrt_plugin/jax_plugin_ds" ]; then
+    rm -rf "$DSLOW"
+    ln -s "$PWD/pjrt_plugin/jax_plugin_ds" "$DSLOW"
+    echo "  linked $DSLOW -> pjrt_plugin/jax_plugin_ds"
+else
+    echo "  already linked"
+fi
+
 echo "[ds_setup] Step 2: build PJRT plugin"
 cmake -GNinja -S pjrt_plugin -B pjrt_plugin/build > /dev/null
 ninja -C pjrt_plugin/build

@@ -32,7 +32,7 @@ import sys
 SIZES = [int(a) for a in sys.argv[1:]] or [512, 1024, 1536, 2048, 3072, 4096, 8192]
 BACKENDS = [("native", {"DS_BYPASS": "1"}),
             ("xla-cublas", {"DS_BYPASS": "1", "XLA_FLAGS": "--xla_gpu_enable_triton_gemm=false"}),
-            ("ds", {}), ("emu", {"DS_MATMUL": "emu"}),
+            ("ds", {"DS_MATMUL": "ds"}), ("emu", {"DS_MATMUL": "emu"}),
             ("emu-eager", {"DS_MATMUL": "emu", "CUBLAS_EMULATION_STRATEGY": "eager"}),
             ("cublas", {"DS_MATMUL": "cublas"})]
 ONLY = os.environ.get("DS_MM_BACKENDS")          # e.g. "native,emu": run only these

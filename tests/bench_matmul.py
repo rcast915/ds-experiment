@@ -97,6 +97,7 @@ def run_bench(n: int, mode: str, bypass: bool) -> dict:
         env["DS_BYPASS"] = "1"
     else:
         env.pop("DS_BYPASS", None)
+        env.setdefault("DS_MATMUL", "ds")   # this benchmark measures the DS kernel
 
     result = subprocess.run(
         [sys.executable, "-c", _BENCH_SQ_CODE,

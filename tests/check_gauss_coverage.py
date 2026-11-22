@@ -174,7 +174,7 @@ def structural():
 
 CONFIGS = [("native f64", {"DS_BYPASS": "1"}, "float64"),
            ("native f32", {"DS_BYPASS": "1"}, "float32"),
-           ("DS (DS kernel)", {}, "float64"),
+           ("DS (DS kernel)", {"DS_MATMUL": "ds"}, "float64"),
            ("DS + emu", {"DS_MATMUL": "emu"}, "float64"),
            ("DS auto", {"DS_MATMUL": "auto"}, "float64"),
            ("emu alone", {"DS_ELEMENTWISE": "0"}, "float64")]

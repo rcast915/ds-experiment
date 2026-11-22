@@ -20,6 +20,7 @@ Runs, each in its own subprocess:
   f64        f64 inputs, DS_BYPASS=1                (native f64)
   DS         f64 inputs, plugin                     (DS elementwise + DS matmul kernel)
   DS native  f64 inputs, plugin, DS_GEMM_KERNEL=0   (DS elementwise, native f64 matmul)
+  DS auto    f64 inputs, plugin, default DS_MATMUL=auto (shape-aware rule)
   DS + emu   f64 inputs, plugin, DS_MATMUL=emu      (DS elementwise, cuBLAS-emulated f64 matmul)
   emu alone  f64 inputs, plugin, DS_ELEMENTWISE=0   (native f64 elementwise, emulated matmul)
   f32        f32 inputs, DS_BYPASS=1                (native f32)
@@ -175,7 +176,8 @@ def check_coverage():
 MODES = [
     # label,       dtype,     bypass, extra env
     ("f64",        "float64", True,   {}),
-    ("DS",         "float64", False,  {}),
+    ("DS",         "float64", False,  {"DS_MATMUL": "ds"}),
+    ("DS auto",    "float64", False,  {}),
     ("DS native",  "float64", False,  {"DS_GEMM_KERNEL": "0"}),
     ("DS + emu",   "float64", False,  {"DS_MATMUL": "emu"}),
     ("emu alone",  "float64", False,  {"DS_ELEMENTWISE": "0"}),

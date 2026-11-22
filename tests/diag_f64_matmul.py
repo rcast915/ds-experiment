@@ -96,7 +96,7 @@ print("RESULT " + json.dumps(out))
 CONFIGS = [
     # label,         dtype,     precision, bypass, extra env
     ("f64",          "float64", "default", True,   {}),
-    ("DS",           "float64", "default", False,  {}),
+    ("DS",           "float64", "default", False,  {"DS_MATMUL": "ds"}),
     ("DS native",    "float64", "default", False,  {"DS_GEMM_KERNEL": "0"}),
     ("DS 4-GEMM",    "float64", "default", False,  {"DS_F32_MATMUL": "1"}),
     ("4-GEMM hi",    "float64", "highest", False,  {"DS_F32_MATMUL": "1"}),
