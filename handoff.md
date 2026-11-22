@@ -7,42 +7,49 @@ source for implementation details; this file holds what the code doesn't say.
 
 ---
 
-## 0. Where we left off (2026-11-22, ~22:15 UTC)
+## 0. Where we left off (2026-11-22, ~23:15 UTC)
 
-**Code is ready to freeze.** The reviewer's pre-freeze code items are done
-(commit after `af0f5cf`, see `git log`):
-- **erfc fixed** (`pjrt_plugin/jax_plugin_ds`, linked by `ds_setup.sh` as
-  `jax_plugins/ds_lowering`): JAX 0.12.1 lowers `lax.fmuladd` (fusion
-  *permitted*) to `stablehlo.fma`, absent from StableHLO 1.16.3, so JAX's own
-  serializer failed ("Failed to serialize StableHLO to plugin version 1.16.3")
-  before the plugin saw the program. When the DS plugin is loaded, fmuladd is
-  now lowered as multiply + add. erfc is DS-transformed: 2.46e-14 (f64
-  6.5e-16, f32 3.3e-7), strict OK. `lax.fma` itself still can't serialize.
-- **`DS_MATMUL=auto` is the default** (reviewer agreed). Benchmarks/tests that
-  mean the DS kernel now set `DS_MATMUL=ds` explicitly; purification has an
-  extra "DS auto" row.
-- **`tests/run_gate.sh`** (+ `gate_strict.py`, `gate_profile.py`): version /
-  frozen-tag log, test suites, strict mode on every paper workload, coverage,
-  Nsight executed FP64/FP32/FFMA counts. **Passes on the H100** (job 65127,
-  §5.11). Also `tests/run_cmd.sh` for one-off diagnostics (`DS_CMD=...`).
+**The build is frozen.** Tag `pasc27-freeze` → commit `d3453d3` (pushed;
+record in `FREEZE.md`: image digest `sha256:c15f74db…`, CUDA 13.0.2, cuBLAS
+13.10.1.6, JAX 0.12.1, drivers). The tag was created on `cad21bd`, then moved
+once to `d3453d3` (adds `tests/run_frozen.sh`) before any machine fetched it;
+Ray approved. Commits after the tag (handoff edits only) don't change code —
+run frozen measurements from `git checkout pasc27-freeze`.
 
-**Frozen 2026-11-22** as tag `pasc27-freeze` (reviewer: "freeze it"); record
-in `FREEZE.md` (image digest, CUDA/cuBLAS/JAX/driver). Before tagging, the gate
-on the H100 (job 65136, same code, image pulled by digest) passed, including
-the **baseline recheck the reviewer asked for**: bypass 0.994× plain JAX
-(inside plain JAX's spread 131.5–133.2 ms), output bitwise identical; the
-1.16.3 program compiled natively 1.001×, bitwise identical. FFMA is now
-reported per kernel class: 0 in XLA elementwise kernels for DS Black-Scholes
-and DS Gaussian; the Gaussian's 240/entry are all in the 2 matmul-library
-kernels. The submit scripts now pull the image **by digest** (Stravinsky
-re-pulls once, under `ds-experiment-cuda13-c15f74db18d9.sif`).
+**All paper numbers now come from `tests/run_frozen.sh`** (same list on every
+GPU, reviewer's order; `FROZEN_SECTIONS` picks a subset):
+`gate purif accuracy bs gauss emu fma`.
 
-**Next (§0.2):** frozen runs with `tests/run_frozen.sh` (one driver, same list on
-every GPU, `FROZEN_SECTIONS` picks a subset). Blackwell first: job 1
-`FROZEN_SECTIONS="gate purif"` (purification is the table the paper still
-lacks), job 2 the rest. H100 control: started by the agent on punakha.
-(The tag was moved once, right after creation and before any machine fetched
-it, to include `run_frozen.sh`; Ray approved.)
+### 0.0 Waiting for
+
+| what | where | status | then |
+|---|---|---|---|
+| **H100 control, all sections** | punakha job **65146** (`logs/output/ds_65146.out`, `results/frozen_NVIDIA-H100-80GB-HBM3_65146.txt`, gate in `results/gate_NVIDIA-H100-80GB-HBM3_65146.txt`) | running since 22:40 UTC; `frozen : YES`; gate ✅, purification ✅, accuracy ✅ at 23:06; bs/gauss/emu/fma left (~1 h, estimate) | check `grep -E "^frozen\|\[frozen\]"`; write the H100 control tables into §5 (mark "frozen"); send to reviewer in Ray's voice |
+| **Blackwell job 1: gate + purification** | Stravinsky, Ray | **not started — the GPU is in use by someone else**; Ray starts it when `nvidia-smi` shows no processes. ~45–60 min incl. a one-time image re-pull (digest pin) | four-way purification table → reviewer first (the one result the paper has no numbers for); check the gate (strict 6/6, baseline bitwise, FFMA 0 in elementwise kernels — the reviewer needs this number from the Blackwell for the contraction claim) |
+| **Blackwell job 2: accuracy bs gauss emu fma** | Stravinsky, Ray, after job 1 | not started; ~1–1.5 h (estimate) | per-op table (erf, erfc), range sweep, Black-Scholes vs reference and with f32, Gaussian pair (n = 16384, m = 64 / 4096), backend sweep, FMA stand-in with recounted ops |
+| **L40S** | Bridges-2, Ray, week of 23 Nov | hardware not here yet | `sbatch --export=ALL,DS_JOB_SCRIPT=tests/run_frozen.sh submit_l40s.sh`; recheck the matmul cut-offs there (measured on the Blackwell only) |
+| Reviewer | — | doing the length cut on structure; 23 TBDs, mostly frozen numbers | send results as they land; Ray does citations and length |
+
+**Blackwell commands** (Ray; one job at a time; GPU must be free):
+
+```bash
+git pull && git checkout pasc27-freeze && FROZEN_SECTIONS="gate purif" DS_JOB_SCRIPT=tests/run_frozen.sh \
+    setsid nohup bash submit_blackwell.sh > logs/output/frozen1_stravinsky.out 2>&1 < /dev/null &
+# after job 1 finished:
+FROZEN_SECTIONS="accuracy bs gauss emu fma" DS_JOB_SCRIPT=tests/run_frozen.sh \
+    setsid nohup bash submit_blackwell.sh > logs/output/frozen2_stravinsky.out 2>&1 < /dev/null &
+grep -E "^frozen|\[frozen\]" logs/output/frozen1_stravinsky.out    # status
+```
+
+First line of each results file must read `frozen   : YES, tag pasc27-freeze`;
+check the GPU-process list at the end of the log (only `/usr/bin/python3` is ours).
+
+**Open, not blocking:** GPU-busy guard / "emulated?" column / per-process
+memory column (offered, unanswered); whether the Gaussian workload needs erfc
+(it doesn't use it; erfc is supported anyway). FMA-based two_prod: JAX now
+has `lax.fma` → `stablehlo.fma`, but the pass is pinned to StableHLO 1.16.3,
+which lacks it; future work (pass upgrade + bit-exact fusion test), bounded
+by the FMA stand-in, not before the deadline.
 
 ### 0.1 What was done on 2026-11-22
 
@@ -74,31 +81,27 @@ it, to include `run_frozen.sh`; Ray approved.)
    the elementwise part (norms), not from the Gram product as the reviewer
    had assumed.
 
-### 0.2 Next: freeze, then frozen runs
+6. **Shape-aware `auto` rule** (`428a664`): emu only if (MNK)^(1/3) ≥ 1536,
+   K ≥ 256, M, N ≥ 512, eager strategy; re-timed on the Blackwell, best in 9/9
+   Gaussian shapes, beats emulation alone by 1.06–2.04× (§5.10).
+7. **erfc fixed, `auto` default, gate built** (`f708895`); gate on the H100
+   (65127, 65136) passed incl. the bypass-baseline recheck (bitwise, 0.994×)
+   and FFMA = 0 in XLA elementwise kernels (§5.11). Reviewer wrote the counts
+   into the draft ("contract with the optimizer").
+8. **Freeze** (`cad21bd` → tag moved to `d3453d3`), `FREEZE.md`, image pinned
+   by digest in all submit scripts, `tests/run_frozen.sh`.
 
-1. **Tag** (Ray's go): `git tag -a pasc27-freeze -m "PASC27 frozen build" && git push origin pasc27-freeze`.
-   `run_gate.sh` prints `frozen : YES` only on a clean, tagged HEAD. Any later
-   code change = a new tag and rerun of what it affects.
-2. **Blackwell (Stravinsky, Ray), on the tag**, one job at a time, `nvidia-smi` empty first:
-   - `tests/run_gate.sh` (gate; also confirms ncu works there)
-   - `tests/run_purification.sh` (four-way + DS auto; not yet run on Blackwell)
-   - per-op accuracy table, range sweep, Black-Scholes (`run_prefreeze.sh`
-     / `run_full.sh` — check which scripts produce the paper's per-op table)
-   - `tests/run_gauss.sh` with `GAUSS_TIME_N="16384" GAUSS_TIME_M="64 4096"`
-     (the paper pair) and the accuracy section
-   - `tests/run_emu.sh` (matmul backend table; DS column now = `DS_MATMUL=ds`)
-3. **H100 control (agent can run here)**, on the tag: gate (rerun on the tag),
-   purification, Gaussian (`run_gauss.sh`), Black-Scholes.
-4. **L40S** when it arrives: driver ratio, node overhead, gate, same as
-   Blackwell. Recheck the matmul cut-offs there (they were measured on the
-   Blackwell only).
-5. Reviewer is doing the length cut; Ray does citations.
+### 0.2 (done) Freeze steps
 
-### 0.3 To-do before the freeze (reviewer agreed: Gaussian workload → freeze once → all numbers from the frozen build)
+Tagged; frozen runs are listed in §0.0. Reviewer's order: Blackwell gate
+(incl. baseline) → Blackwell accuracy → Blackwell timings (purification
+first) → H100 control → L40S.
+
+### 0.3 Pre-freeze to-do (all code items done)
 
 | # | item | status |
 |---|---|---|
-| 1 | Choose Gaussian shapes: clustered points, small d, m large enough to cross the threshold | ⏳ proposed n = 16384, m = 64 and m = 4096 (§5.10); awaiting reviewer |
+| 1 | Choose Gaussian shapes | ✅ n = 16384, m = 64 and m = 4096 (reviewer agreed) |
 | 2 | Size it: elementwise share of native f64 time | ✅ Blackwell: 28–31% at m = 64 (n ≥ 8192), 9–22% at m = 256, 1–6% at m = n/4 (§5.10) |
 | 3 | Rectangular threshold on the Gram product | ✅ measured, rule changed (`428a664`), re-timed: auto best in 9/9 (§5.10) |
 | 4 | Force-emulation flag | ✅ `DS_MATMUL=emu-eager` |
@@ -107,7 +110,7 @@ it, to include `run_frozen.sh`; Ray approved.)
 | 7 | Whether the Gaussian workload needs erfc | ☐ ask Ray |
 | 8 | Offered, not answered: GPU-busy guard in `submit_blackwell.sh`/`submit_apptainer.sh` (now clearly useful: Stravinsky is shared); "emulated?" column in `bench_matmul_backends.py`; per-process memory column | ☐ |
 | 9 | Gate script | ✅ `tests/run_gate.sh`, passes on the H100 |
-| 10 | Tag the freeze → frozen runs (§0.2) | ☐ Ray's go |
+| 10 | Tag the freeze | ✅ `pasc27-freeze` → `d3453d3`; frozen runs §0.0 |
 
 Untracked junk in the repo root (`NaN`, `double-single-libm-main/`): ask Ray
 before deleting.
