@@ -7,25 +7,13 @@ source for implementation details; this file holds what the code doesn't say.
 
 ---
 
-## 0. Where we left off (2026-11-22, ~19:30 UTC)
+## 0. Where we left off (2026-11-22, ~19:45 UTC)
 
-**Running now (started by Ray, Stravinsky):** the Gaussian-kernel workload on
-the Blackwell, at commit `eb26c1d`:
-
-```bash
-GAUSS_TIME_N="4096 8192 16384" GAUSS_TIME_M="64 256 n/4" DS_JOB_SCRIPT=tests/run_gauss.sh \
-    setsid nohup bash submit_blackwell.sh > logs/output/gauss_stravinsky.out 2>&1 < /dev/null &
-```
-
-Expected 30–45 min (estimate; the H100 run took 12 min). Ray pastes the
-results; the short way to get them:
-
-```bash
-sed -n '/^Gaussian kernel:/,/^\[gauss\] all\|FAILED/p' logs/output/gauss_stravinsky.out
-```
-
-plus the "compute processes seen on the GPU" list at the end of the log
-(only `/usr/bin/python3` is ours; Stravinsky is shared, §6).
+**Blackwell Gaussian run done** (`gauss_stravinsky.out`, commit `eb26c1d`,
+18:37–19:05 UTC, clean: only our python3 processes, no throttling). Results in
+§5.10. Headline: accuracy identical to the H100; **the `auto` matmul rule
+picks the wrong backend in 5 of 9 shapes** (it sends skinny products to
+emulation, where the DS kernel is up to 2.5× faster). Next step is §0.2.
 
 ### 0.1 What was done on 2026-11-22
 
@@ -57,46 +45,49 @@ plus the "compute processes seen on the GPU" list at the end of the log
    the elementwise part (norms), not from the Gram product as the reviewer
    had assumed.
 
-### 0.2 What to do with the Blackwell results
+### 0.2 Next: fix the matmul rule for skinny products (pre-freeze code change)
 
-Three questions, one per section of the output:
+**Running / to run on Stravinsky** (needs `git pull`; ~15–25 min, estimate):
 
-1. **`[accuracy]` — does it match the H100 (§5.10)?** Expect close to it:
-   f32 19–50% negative d2 and K error ~1; DS ~15–29× f64; no negatives for DS
-   or f64. If it matches, the accuracy claim holds on both GPUs. Note that
-   "emulation alone, auto" equalled native f64 on the H100 only because cuBLAS
-   declined; on the Blackwell it should emulate (error slightly below native).
-2. **`[time]` — pick the workload shape for the paper.** For each (n, m):
-   - the native-f64 bracket gives the elementwise share. The reviewer wanted
-     elementwise to matter, but on the H100 with m = n/4 it was only 8–18%
-     (final product 74–83%). On the Blackwell, slow FP64 makes the matmuls an
-     even bigger share. Small m (64, 256) with large n (16384 still crosses
-     the threshold: (16384²·64)^(1/3) ≈ 2580) is the expected sweet spot.
-   - compare **DS auto** with **emulation alone, auto** and native f64. DS auto
-     > emu alone means DS's elementwise part pays off on top of emulation — the
-     paper's claim for this workload. Emu alone ≥ DS auto means the matmuls
-     carry the workload and DS adds only accuracy; say so plainly.
-   - Choose the shape that shows both halves under the default rule; write
-     the choice and its numbers into §5.10 and propose it to Ray (for the
-     reviewer, in his voice, §1).
-3. **`[gram]` — is the threshold rule right for the skinny Gram product?**
-   For each (n, d), the fastest column vs the rule's pick (DS kernel if
-   (MNK)^(1/3) < 1536, else emu). On the H100 eager emulation cost was flat
-   in d (2.3 ms at n = 8192 for d = 16 and 256), so it likely loses at small
-   d. If the rule picks emu where the DS kernel is faster, propose a fix
-   before the freeze (e.g. also require K ≥ some minimum; measure where).
-   Note "emu (default strategy)" may decline small shapes: check its error
-   (equal to native = declined).
+```bash
+GAUSS_SECTIONS="gram final" GAUSS_GRAM_D="16 32 64 128 256 512" DS_JOB_SCRIPT=tests/run_gauss.sh \
+    setsid nohup bash submit_blackwell.sh > logs/output/gauss_rule_stravinsky.out 2>&1 < /dev/null &
+sed -n '/^\[gram\]/,/^\[gauss\] all\|FAILED/p' logs/output/gauss_rule_stravinsky.out    # results
+```
 
-Also check: all tests passed (`[gauss] all passed`), and no foreign processes.
+It times DS kernel vs default-strategy emu vs eager emu vs native on two
+families: the Gram shape n×d · d×n (d = 16–512) and the final-product shape
+n×n · n×m (n = 4096–16384, m = 64–2048).
+
+**What to do with it:**
+1. For each family find where eager emu starts beating the DS kernel. Today's
+   data (§5.10): Gram — DS wins at d ≤ 64, emu at d = 256, every n; final —
+   DS kernel wins at m = 64–256, emu at m ≥ 1024 (whole-workload numbers).
+2. Change `pickMatmul` (`DsTransformPass.cpp`, the `auto` branch) so emu
+   needs both (MNK)^(1/3) ≥ `DS_EMU_MIN_N` **and** min(M, N, K) ≥ a new
+   `DS_EMU_MIN_DIM` (default from step 1; expected 128–512). If the two
+   families give different cut-offs (small K vs small N), use the measured
+   ones per dimension, not a guess.
+3. **Also decide which strategy `auto` uses.** In the Gram table the
+   default-strategy emu declined *every* shape (err = native's), giving plain
+   cuBLAS DGEMM, which is slower than XLA native and far slower than the DS
+   kernel. Where the rule says emu, the eager strategy is probably right
+   (check the final table: at m = 256, default-strategy emu engaged and beat
+   eager in the whole workload, 2.10× vs 1.77×).
+4. Rerun the `[time]` section on the Blackwell with the new rule
+   (`GAUSS_SECTIONS=time`); `DS auto` should then match or beat the best of
+   "DS kernel only" and the emu rows in every shape. Add tests to
+   `test_emu_gemm.py` for the new rule (structural, like the auto tests).
+5. Then the shape for the paper (see §5.10 "Shape choice") and the reply to
+   the reviewer.
 
 ### 0.3 To-do before the freeze (reviewer agreed: Gaussian workload → freeze once → all numbers from the frozen build)
 
 | # | item | status |
 |---|---|---|
-| 1 | Choose Gaussian shapes: clustered points, small d, m large enough to cross the threshold | ⏳ Blackwell run (§0.2) |
-| 2 | Size it: elementwise share of native f64 time | ⏳ H100 done (§5.10), Blackwell running |
-| 3 | Rectangular threshold on the Gram product | ⏳ H100 done (control), Blackwell running; maybe a rule change |
+| 1 | Choose Gaussian shapes: clustered points, small d, m large enough to cross the threshold | ⏳ data in (§5.10); pick after the rule fix |
+| 2 | Size it: elementwise share of native f64 time | ✅ Blackwell: 28–31% at m = 64 (n ≥ 8192), 9–22% at m = 256, 1–6% at m = n/4 (§5.10) |
+| 3 | Rectangular threshold on the Gram product | ⏳ Blackwell: rule mis-picks skinny shapes → rule change (§0.2) |
 | 4 | Force-emulation flag | ✅ `DS_MATMUL=emu-eager` |
 | 5 | Fix erfc (`vhlo.fma_v1` not in StableHLO 1.16.3?; first get the exact error with `CHECK_FALLBACK_ONLY=erfc tests/check_fallback.py`) | ☐ not started |
 | 6 | **Decision for Ray:** make `DS_MATMUL=auto` (speed threshold) the default? Today unset = `ds` (DS kernel at every size). The reviewer assumes the threshold is the default. One-line change in `DsTransformPass.cpp` (`matmulMode = ... "ds"`), but it changes default-mode results above 1536 (e.g. purification n = 4096) | ☐ asked, no answer |
@@ -418,6 +409,43 @@ differences in f64, from each run's actual inputs.
 **Gram product x @ yᵀ (H100), median ms:** eager emulation is ~flat in d:
 0.31 (n = 2048), 0.72 (4096), 2.3–2.4 (8192) for d = 16–256; native 0.08–0.68;
 DS kernel 0.16–9.0 (grows with d). Default-strategy emu = native (declined, bitwise).
+
+**Blackwell** (`gauss_stravinsky.out`, commit `eb26c1d`, 2026-11-22 18:37–19:05 UTC, clean):
+
+- **Accuracy: same as the H100** to 2–3 digits in every row (f32 19.0/50.4/40.0%
+  negative; DS kernel 2.6e-11/2.7e-9/2.8e-7; DS + forced emu 1.4e-11/1.4e-9/1.4e-7).
+- **Whole workload, speed over native f64** (median; n×16 points, w n×m):
+
+| n | m | native f64 ms | elementwise share | f32 | DS auto | DS kernel only | DS + forced emu | emu alone auto | emu alone forced |
+|---|---|---|---|---|---|---|---|---|---|
+| 4096 | 64 | 3.379 | (47%)* | 3.81× | 1.23× | 1.20× | 0.71× | 0.99× | 0.70× |
+| 4096 | 256 | 7.615 | 22% | 8.21× | 1.93× | **2.08×** | 1.55× | 1.81× | 1.53× |
+| 4096 | 1024 | 24.774 | 6% | 20.8× | **5.15×** | 3.43× | 4.28× | 4.75× | 4.21× |
+| 8192 | 64 | 10.746 | 31% | 6.07× | 1.15× | **1.82×** | 0.72× | 0.99× | 0.69× |
+| 8192 | 256 | 28.094 | 12% | 16.4× | 2.36× | **2.99×** | 1.84× | 2.10× | 1.77× |
+| 8192 | 2048 | 186.210 | 2% | 57.1× | **9.92×** | 4.39× | 8.26× | 9.14× | 8.13× |
+| 16384 | 64 | 37.588 | 28% | 9.68× | 0.81× | **2.01×** | 0.69× | 0.75× | 0.67× |
+| 16384 | 256 | 113.661 | 9% | 25.8× | 2.42× | **3.55×** | 2.07× | 2.27× | 2.01× |
+| 16384 | 4096 | 1461.725 | 1% | 101× | **16.2×** | 4.63× | 15.0× | 15.5× | 14.5× |
+
+  *Elementwise share = elementwise piece / whole, native f64, pieces timed
+  separately; at whole < ~10 ms the ~0.5–0.9 ms per-call floor (§3) inflates
+  the pieces (n = 4096, m = 64: pieces sum to 107% of the whole), so trust
+  n ≥ 8192.
+- **`auto` mis-picks in 5 of 9 shapes** (bold = best DS option): at m ≤ 256 it
+  sends the final product (and at n = 16384 the Gram product) to emu, where
+  the DS kernel is 1.1–2.5× faster. Where m is large (n/4) `auto` is right
+  and DS + emu beats emu alone by 5–9%.
+- **Gram product x @ yᵀ** (ms): DS kernel beats eager emu at d = 16 and 64 for
+  every n (e.g. 8192×64: 3.23 vs 4.68), eager emu wins at d = 256 (8192: 5.01
+  vs 6.92; 2048: 1.44 vs 1.58). The (MNK)^(1/3) rule picks emu at 8192×64 and
+  16384×16 (wrong). **Default-strategy emu declined every Gram shape** (err =
+  native's) and then ran slower than XLA native (8192×256: 24.2 vs 20.9 ms).
+- **Shape choice (proposal, after the rule fix):** two regimes. Elementwise-
+  heavy (m = 64–256, n ≥ 8192): DS (kernel) 1.8–3.6× over f64 while emulation
+  alone gets 0.75–2.3× — DS wins outright. Matmul-heavy (m = n/4): DS + emu
+  5–16×, only 5–9% above emulation alone. Reporting both regimes shows the
+  complementarity; n = 16384, m = 64 and m = 4096 are the cleanest pair.
 
 ### 5.7 FP64 emulation spikes (Blackwell, 2026-11-13 and -19)
 

@@ -27,7 +27,8 @@ Reported per configuration and sigma:
     PJRT_NAMES_AND_LIBRARY_PATHS=cuda:<plugin> python3 tests/bench_gauss.py
 Environment: GAUSS_ACC_N (default 2048), GAUSS_SIGMAS ("1e-2 1e-3 1e-4"),
 GAUSS_TIME_N ("4096 8192"), GAUSS_TIME_M ("n/4"; e.g. "64 256 n/4"), GAUSS_GRAM_N ("2048 4096 8192"), GAUSS_GRAM_D
-("16 64 256"), GAUSS_D (16), GAUSS_SECTIONS ("acc time gram").
+("16 64 256"), GAUSS_D (16), GAUSS_SECTIONS ("acc time gram"; "final" adds the
+final-product shape A[n,n] @ B[n,m] over GAUSS_FINAL_N x GAUSS_FINAL_M).
 """
 import json
 import os
@@ -45,7 +46,9 @@ TIME_N = [int(s) for s in os.environ.get("GAUSS_TIME_N", "4096 8192").split()]
 TIME_M = os.environ.get("GAUSS_TIME_M", "n/4").split()
 GRAM_N = [int(s) for s in os.environ.get("GAUSS_GRAM_N", "2048 4096 8192").split()]
 GRAM_D = [int(s) for s in os.environ.get("GAUSS_GRAM_D", "16 64 256").split()]
-SECTIONS = os.environ.get("GAUSS_SECTIONS", "acc time gram").split()
+FINAL_N = [int(s) for s in os.environ.get("GAUSS_FINAL_N", "4096 8192 16384").split()]
+FINAL_M = [int(s) for s in os.environ.get("GAUSS_FINAL_M", "64 128 256 512 1024 2048").split()]
+SECTIONS = os.environ.get("GAUSS_SECTIONS", "acc time gram").split()   # also: final
 CLUSTER_SIZE = 64            # points of x (and of y) per cluster
 EMU_MIN_N = 1536
 
@@ -188,6 +191,17 @@ for t in tasks:
             gref = x[:256] @ y.T
             err = float(np.linalg.norm(np.asarray(f(X, Y))[:256] - gref) / np.linalg.norm(gref))
             res = {"ms": ms, "err": err}
+        elif t["kind"] == "final":
+            n, m = t["n"], t["m"]
+            rng = np.random.default_rng(10)
+            a = np.exp(-rng.random((n, n)) * 4.0); b = rng.standard_normal((n, m))
+            A, B = jnp.asarray(a), jnp.asarray(b)
+            f = jax.jit(lambda p, q: p @ q)
+            warm, reps = (2, 5) if n > 4096 else (3, 10)
+            ms = timed(f, (A, B), warm, reps)
+            ref = a[:256] @ b
+            err = float(np.linalg.norm(np.asarray(f(A, B))[:256] - ref) / np.linalg.norm(ref))
+            res = {"ms": ms, "err": err}
         print(json.dumps({"task": t, "res": res}), flush=True)
     except Exception as e:
         print(json.dumps({"task": t, "error": f"{type(e).__name__}: {str(e)[:200]}"}), flush=True)
@@ -295,6 +309,29 @@ def main():
                         r = hit[0]["res"]
                         cells.append(f"{r['ms']:>12.3f} ms {r['err']:>9.1e}")
                 print(f"  {n:>6} {d:>4} {cube_root_work(n, d, n):>9.0f} " + " ".join(cells))
+        for name, _ in GRAM_CONFIGS:
+            for o in res[name]:
+                if "error" in o:
+                    print(f"  [{name}: {o['error']}]")
+                    break
+
+    if "final" in SECTIONS:
+        print("\n[final] final-product shape: A[n,n] @ B[n,m] f64, median ms (err = rel Frobenius vs NumPy, 256 rows; "
+              "emu default err = native err means cuBLAS declined)")
+        res = {name: child(env, "float64", [{"kind": "final", "n": n, "m": m} for n in FINAL_N for m in FINAL_M])
+               for name, env in GRAM_CONFIGS}
+        print(f"  {'n':>6} {'m':>5} {'(MNK)^1/3':>9} " + " ".join(f"{name:>26}" for name, _ in GRAM_CONFIGS))
+        for n in FINAL_N:
+            for m in FINAL_M:
+                cells = []
+                for name, _ in GRAM_CONFIGS:
+                    hit = [o for o in res[name] if o.get("task") and o["task"]["n"] == n and o["task"]["m"] == m]
+                    if not hit or "error" in hit[0]:
+                        cells.append(f"{'ERR':>26}")
+                    else:
+                        r = hit[0]["res"]
+                        cells.append(f"{r['ms']:>12.3f} ms {r['err']:>9.1e}")
+                print(f"  {n:>6} {m:>5} {cube_root_work(n, n, m):>9.0f} " + " ".join(cells))
         for name, _ in GRAM_CONFIGS:
             for o in res[name]:
                 if "error" in o:
