@@ -49,6 +49,24 @@ print(jax.jit(fns["{fn}"]).lower(*args).compiler_ir())
 """
 
 
+LOWER_RECT = """
+import os
+os.environ["JAX_ENABLE_X64"] = "1"
+import jax, jax.numpy as jnp
+m, k, n = {m}, {k}, {n}
+print(jax.jit(lambda a, b: a @ b).lower(jax.ShapeDtypeStruct((m, k), jnp.float64),
+                                        jax.ShapeDtypeStruct((k, n), jnp.float64)).compiler_ir())
+"""
+
+
+def lowered_rect(m, k, n):
+    env = {k2: v for k2, v in os.environ.items() if k2 != "PJRT_NAMES_AND_LIBRARY_PATHS"}
+    env["JAX_PLATFORMS"] = "cpu"
+    r = subprocess.run([sys.executable, "-c", LOWER_RECT.format(m=m, k=k, n=n)], env=env,
+                       capture_output=True, text=True)
+    return pass_ready(r.stdout) if r.returncode == 0 else None
+
+
 def lowered(fn, n):
     env = {k: v for k, v in os.environ.items() if k != "PJRT_NAMES_AND_LIBRARY_PATHS"}
     env["JAX_PLATFORMS"] = "cpu"
@@ -102,6 +120,27 @@ def structural():
     check("DS_MATMUL=auto: n=1024 below DS_EMU_MIN_N=1536 -> DS kernel",
           "ds_gemm" in out1 and "emu_dgemm" not in out1)
     check("DS_MATMUL=auto: n=2048 -> emu_dgemm", "emu_dgemm" in out2)
+    check("DS_MATMUL=auto: emulation uses the eager strategy (emulate = 2)", "emulate = 2" in out2)
+    # Rectangular rule (min K and min M, N as well as the cube root).
+    for (m, k, n), want, why in [((4096, 128, 4096), "ds_gemm", "Gram K=128 < DS_EMU_MIN_K=256"),
+                                 ((4096, 256, 4096), "emu_dgemm", "Gram K=256"),
+                                 ((8192, 8192, 256), "ds_gemm", "final N=256 < DS_EMU_MIN_MN=512"),
+                                 ((4096, 4096, 512), "emu_dgemm", "final N=512"),
+                                 ((256, 8192, 8192), "ds_gemm", "M=256 < DS_EMU_MIN_MN"),
+                                 ((2048, 256, 2048), "ds_gemm", "K=256 but (MNK)^(1/3)=1024 < 1536")]:
+        t = lowered_rect(m, k, n)
+        if t is None:
+            check(f"auto {m}x{k}.{k}x{n}: lowering", False)
+            continue
+        o = run_pass(t, dict(both, DS_MATMUL="auto"))
+        got = "emu_dgemm" if "emu_dgemm" in o else ("ds_gemm" if "ds_gemm" in o else "other")
+        check(f"DS_MATMUL=auto {m}x{k} . {k}x{n} ({why}) -> {want}", got == want, f"got {got}")
+    t = lowered_rect(8192, 128, 8192)          # (MNK)^(1/3) = 2048: only K decides
+    if t:
+        o = run_pass(t, dict(both, DS_MATMUL="auto"))
+        check("DS_MATMUL=auto 8192x128 . 128x8192 (cube root 2048, K=128) -> ds_gemm", "ds_gemm" in o and "emu_dgemm" not in o)
+        o = run_pass(t, dict(both, DS_MATMUL="auto", DS_EMU_MIN_K="64"))
+        check("DS_EMU_MIN_K=64: same shape -> emu_dgemm", "emu_dgemm" in o)
     out = run_pass(mm1k, dict(both, DS_MATMUL="auto", DS_EMU_MIN_N="512"))
     check("DS_EMU_MIN_N=512: n=1024 -> emu_dgemm", "emu_dgemm" in out)
     out = run_pass(bat, dict(both, DS_MATMUL="emu"))

@@ -1124,16 +1124,26 @@ struct DsTransformPass
     // the DS_MATMUL backend, emu by default) and leave every other op native.
     bool emuGemm = false;
     std::string matmulMode = "ds";
+    // DS_MATMUL=auto picks emulation only when all three hold (Blackwell,
+    // 2026-11-22, handoff §5.9-5.10): (MNK)^(1/3) >= emuMinN (square
+    // crossover 1024-1536), K >= emuMinK (Gram n x d . d x n: DS kernel faster
+    // at d <= 128, emulation at d >= 256 for n = 2048-8192), and M, N >= emuMinMN
+    // (n x n . n x m: DS kernel faster at m <= 256, emulation at m >= 512 for
+    // n = 4096-16384; small M assumed like small N, not measured).
     double emuMinN = 1536;
+    double emuMinK = 256;
+    double emuMinMN = 512;
     bool elementwise = true;
 
     enum class MatmulBackend { Native, DsKernel, Emu, Cublas };
-    // emulate attribute for an Emu call: DS_MATMUL=emu-eager forces emulation
-    // at every size (cuBLAS eager strategy); emu and auto leave the choice to
+    // emulate attribute for an Emu call: emu-eager and auto use cuBLAS's eager
+    // strategy (auto has already decided emulation pays; the default heuristic
+    // declined shapes where eager emulation is 3.9x faster, e.g. Gram 4096 x 256
+    // on the Blackwell, and then ran plain DGEMM); emu leaves the choice to
     // cuBLAS's default heuristic.
     int64_t emuLevel(MatmulBackend m) const {
         if (m != MatmulBackend::Emu) return 0;
-        return matmulMode == "emu-eager" ? 2 : 1;
+        return (matmulMode == "emu-eager" || matmulMode == "auto") ? 2 : 1;
     }
     MatmulBackend pickMatmul(stablehlo::DotGeneralOp dot) const {
         if (!isPlainMatmul(dot)) return MatmulBackend::Native;
@@ -1144,9 +1154,10 @@ struct DsTransformPass
             if (matmulMode == "auto") {
                 auto lt = cast<RankedTensorType>(dot.getLhs().getType());
                 auto rt = cast<RankedTensorType>(dot.getRhs().getType());
-                double work = double(lt.getDimSize(0)) * double(lt.getDimSize(1)) *
-                              double(rt.getDimSize(1));
-                if (work >= emuMinN * emuMinN * emuMinN) return MatmulBackend::Emu;
+                double M = lt.getDimSize(0), K = lt.getDimSize(1), N = rt.getDimSize(1);
+                if (M * K * N >= emuMinN * emuMinN * emuMinN && K >= emuMinK &&
+                    M >= emuMinMN && N >= emuMinMN)
+                    return MatmulBackend::Emu;
             }
         }
         return (dsGemmKernel && elementwise) ? MatmulBackend::DsKernel : MatmulBackend::Native;
@@ -1893,6 +1904,8 @@ struct DsTransformPass
         const char* mm = std::getenv("DS_MATMUL");
         matmulMode = mm ? std::string(mm) : std::string(elementwise ? "ds" : "emu");
         if (const char* mn = std::getenv("DS_EMU_MIN_N")) emuMinN = std::atof(mn);
+        if (const char* mk = std::getenv("DS_EMU_MIN_K")) emuMinK = std::atof(mk);
+        if (const char* mm2 = std::getenv("DS_EMU_MIN_MN")) emuMinMN = std::atof(mm2);
 
         // Emulation alone (DS_ELEMENTWISE=0): only plain f64 matmuls change,
         // to the emu_dgemm call on their original operands; nothing is split
