@@ -6,7 +6,9 @@
 // tests/probe_xla_emulation.py). Host-only C++: no device code.
 //
 //   emu_dgemm(A[M,K], B[K,N]) -> C[M,N], all f64, row-major
-//   attrs: emulate (int64, 0 = native DGEMM, 1 = emulated)
+//   attrs: emulate (int64, 0 = native DGEMM, 1 = emulated with cuBLAS's default
+//                   strategy, which may decline a size, 2 = emulated with the
+//                   eager strategy: emulate whenever possible)
 //          ws_mb   (int64, 0 = cuBLAS's own workspace, >0 = that many MiB
 //                   taken from XLA's scratch allocator for this call)
 //
@@ -31,7 +33,7 @@
 namespace ffi = xla::ffi;
 
 static std::mutex g_mu;
-static cublasHandle_t g_handle[4] = {};   // index: 2 * emulate + (ws_mb > 0)
+static cublasHandle_t g_handle[6] = {};   // index: 2 * emulate + (ws_mb > 0)
 
 static ffi::Error CublasError(const char* what, cublasStatus_t s) {
     return ffi::Error::Internal(std::string("emu_dgemm: ") + what + " failed, status " +
@@ -54,15 +56,22 @@ static ffi::Error EmuDgemmImpl(cudaStream_t stream, ffi::ScratchAllocator scratc
     if (M == 0 || N == 0 || K == 0)
         return ffi::Error::InvalidArgument("emu_dgemm: empty matmul not handled in the spike");
 
+    if (emulate < 0 || emulate > 2)
+        return ffi::Error::InvalidArgument("emu_dgemm: emulate must be 0, 1 or 2");
+
     std::lock_guard<std::mutex> lock(g_mu);
     const bool emu = emulate != 0;
-    cublasHandle_t& h = g_handle[2 * emu + (ws_mb > 0)];
+    cublasHandle_t& h = g_handle[2 * emulate + (ws_mb > 0)];
     if (!h) {
         cublasStatus_t s = cublasCreate(&h);
         if (s != CUBLAS_STATUS_SUCCESS) { h = nullptr; return CublasError("cublasCreate", s); }
         s = cublasSetMathMode(h, emu ? CUBLAS_FP64_EMULATED_FIXEDPOINT_MATH
                                        : CUBLAS_DEFAULT_MATH);
         if (s != CUBLAS_STATUS_SUCCESS) return CublasError("cublasSetMathMode", s);
+        if (emulate == 2) {
+            s = cublasSetEmulationStrategy(h, CUBLAS_EMULATION_STRATEGY_EAGER);
+            if (s != CUBLAS_STATUS_SUCCESS) return CublasError("cublasSetEmulationStrategy", s);
+        }
     }
     cublasStatus_t s = cublasSetStream(h, stream);
     if (s != CUBLAS_STATUS_SUCCESS) return CublasError("cublasSetStream", s);

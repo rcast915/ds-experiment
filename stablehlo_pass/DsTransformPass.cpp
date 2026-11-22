@@ -1037,18 +1037,20 @@ static Value emitToFloat(OpBuilder& bld, Location loc,
 
 // f64 C[M,N] = A[M,K] @ B[K,N] through the FFI target "emu_dgemm"
 // (cpp/emu_gemm, registered by the plugin): cuBLAS DGEMM on its own handle,
-// with FP64 emulation when `emulate`. Row-major operands and result; cuBLAS
+// with FP64 emulation when `emulate` (0 = native DGEMM, 1 = emulation with
+// cuBLAS's default strategy, which may decline a size, 2 = eager strategy:
+// emulate whenever possible). Row-major operands and result; cuBLAS
 // keeps its own workspace (ws_mb = 0: giving it XLA scratch failed in the
 // spike, tests/spike_emu_ffi.py).
 static Value emitEmuDgemmCall(OpBuilder& bld, Location loc, Value a, Value b,
-                              Type resultType, bool emulate) {
+                              Type resultType, int64_t emulate) {
     MLIRContext* ctx = bld.getContext();
     auto rowMajor = DenseIntElementsAttr::get(
         RankedTensorType::get({2}, IndexType::get(ctx)), ArrayRef<int64_t>{1, 0});
     SmallVector<Attribute> inLayouts(2, rowMajor);
     SmallVector<Attribute> outLayouts(1, rowMajor);
     SmallVector<NamedAttribute> config = {
-        bld.getNamedAttr("emulate", bld.getI64IntegerAttr(emulate ? 1 : 0)),
+        bld.getNamedAttr("emulate", bld.getI64IntegerAttr(emulate)),
         bld.getNamedAttr("ws_mb", bld.getI64IntegerAttr(0)),
     };
     SmallVector<NamedAttribute> attrs = {
@@ -1126,11 +1128,18 @@ struct DsTransformPass
     bool elementwise = true;
 
     enum class MatmulBackend { Native, DsKernel, Emu, Cublas };
+    // emulate attribute for an Emu call: DS_MATMUL=emu-eager forces emulation
+    // at every size (cuBLAS eager strategy); emu and auto leave the choice to
+    // cuBLAS's default heuristic.
+    int64_t emuLevel(MatmulBackend m) const {
+        if (m != MatmulBackend::Emu) return 0;
+        return matmulMode == "emu-eager" ? 2 : 1;
+    }
     MatmulBackend pickMatmul(stablehlo::DotGeneralOp dot) const {
         if (!isPlainMatmul(dot)) return MatmulBackend::Native;
         if (matmulMode == "native") return MatmulBackend::Native;
         if (emuGemm) {
-            if (matmulMode == "emu") return MatmulBackend::Emu;
+            if (matmulMode == "emu" || matmulMode == "emu-eager") return MatmulBackend::Emu;
             if (matmulMode == "cublas") return MatmulBackend::Cublas;
             if (matmulMode == "auto") {
                 auto lt = cast<RankedTensorType>(dot.getLhs().getType());
@@ -1543,7 +1552,7 @@ struct DsTransformPass
                     Value A = emitToFloat(b, loc, a_hi, a_lo, dotOp.getLhs().getType());
                     Value B = emitToFloat(b, loc, b_hi, b_lo, dotOp.getRhs().getType());
                     Value c = emitEmuDgemmCall(b, loc, A, B, dotOp.getResult().getType(),
-                                               backend == MatmulBackend::Emu);
+                                               emuLevel(backend));
                     dotOp.getResult().replaceAllUsesWith(c);
                     OpBuilder bPost(op->getContext());
                     bPost.setInsertionPointAfter(c.getDefiningOp());
@@ -1898,7 +1907,7 @@ struct DsTransformPass
                 if (m != MatmulBackend::Emu && m != MatmulBackend::Cublas) continue;
                 OpBuilder b(dot);
                 Value c = emitEmuDgemmCall(b, dot.getLoc(), dot.getLhs(), dot.getRhs(),
-                                           dot.getResult().getType(), m == MatmulBackend::Emu);
+                                           dot.getResult().getType(), emuLevel(m));
                 dot.getResult().replaceAllUsesWith(c);
                 dot->erase();
             }

@@ -88,6 +88,11 @@ def structural():
     check("DS_MATMUL=emu: emu_dgemm call, no dot_general left",
           has(out, "emu_dgemm") and not has(out, "dot_general"), out[:300])
     check("DS_MATMUL=emu: emulate = 1", has(out, "emulate = 1"))
+    out = run_pass(mm1k, dict(both, DS_MATMUL="emu-eager"))
+    check("DS_MATMUL=emu-eager: emu_dgemm with emulate = 2 (eager: every size)",
+          has(out, "emu_dgemm") and has(out, "emulate = 2") and not has(out, "dot_general"), out[:300])
+    out = run_pass(mix, dict(both, DS_MATMUL="emu-eager", DS_ELEMENTWISE="0"))
+    check("DS_MATMUL=emu-eager, DS_ELEMENTWISE=0: emulate = 2", has(out, "emulate = 2"))
     out = run_pass(mm1k, dict(both, DS_MATMUL="cublas"))
     check("DS_MATMUL=cublas: emu_dgemm with emulate = 0", has(out, "emu_dgemm") and has(out, "emulate = 0"))
     out = run_pass(mm1k, {"DS_GEMM_KERNEL_AVAILABLE": "1", "DS_MATMUL": "emu"})
@@ -150,7 +155,9 @@ def gpu():
         return
     configs = [("native f64", {"DS_BYPASS": "1"}), ("DS (DS kernel)", {}),
                ("DS + emu", {"DS_MATMUL": "emu"}), ("DS + cuBLAS FFI", {"DS_MATMUL": "cublas"}),
-               ("emu alone", {"DS_ELEMENTWISE": "0"})]
+               ("DS + emu-eager", {"DS_MATMUL": "emu-eager"}),
+               ("emu alone", {"DS_ELEMENTWISE": "0"}),
+               ("emu-eager alone", {"DS_ELEMENTWISE": "0", "DS_MATMUL": "emu-eager"})]
     for which in ("mm", "mix"):
         for n in (512, 2048):
             for name, env in configs:
@@ -158,13 +165,23 @@ def gpu():
                 if d is None:
                     check(f"{which} n={n} {name}: ran", False, err)
                     continue
-                if name == "DS + emu" or name == "emu alone":
+                if "emu" in name:
                     registered = "emulated DGEMM (cuBLAS) registered" in err
                     if not registered:
                         skip(f"{which} n={n} {name}", "emu_dgemm not registered (see plugin log)")
                         continue
                 bound = 1e-12 if name.startswith("DS (") else 1e-13
                 check(f"{which} n={n} {name}: rel err {d['err']:.2e} < {bound:g}", d["err"] < bound)
+    # Eager emulation must actually emulate, even where cuBLAS's default
+    # heuristic declines (every size on the H100): its product differs from
+    # plain cuBLAS DGEMM on the same handle path.
+    plain, _ = gpu_run(512, "mm", {"DS_ELEMENTWISE": "0", "DS_MATMUL": "cublas"})
+    eager, err = gpu_run(512, "mm", {"DS_ELEMENTWISE": "0", "DS_MATMUL": "emu-eager"})
+    if plain and eager:
+        check(f"emu-eager n=512 emulates: result differs from plain DGEMM "
+              f"(err {eager['err']:.2e} vs {plain['err']:.2e})", plain["y_head"] != eager["y_head"])
+    else:
+        check("emu-eager n=512 vs plain DGEMM: ran", False, err)
     ref, _ = gpu_run(512, "ew", {"DS_BYPASS": "1"})
     alone, err = gpu_run(512, "ew", {"DS_ELEMENTWISE": "0"})
     if ref and alone:
