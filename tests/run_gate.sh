@@ -14,13 +14,19 @@
 #   2. Build, then the test suites (run_tests.sh, test_emu_gemm.py).
 #   3. Strict mode: every paper workload with DS_STRICT=1 (tests/gate_strict.py):
 #      compiles, runs, StableHLO version negotiated, no fallback.
+#   3b. Baseline: tests/bench_f64_baseline.py — native f64 with the proxy
+#      bypassed (DS_BYPASS=1) vs plain JAX (no proxy): time and bitwise output.
+#      The proxy's JAX-side companion (fmuladd lowering) is active whenever the
+#      plugin is loaded, so this must hold for the shipped code.
 #   4. Coverage: tests/check_fallback.py (math functions transformed or native)
 #      and tests/check_gauss_coverage.py (Gaussian formulations).
 #   5. Executed instructions (Nsight Compute): FP64 and FP32 add/mul/fma counts
 #      per element for Black-Scholes and the Gaussian kernel, native f64 vs DS.
 #      In DS the FP64 count should be confined to the f64<->DS split and
-#      recombination at the program's inputs and outputs; the FFMA count shows
-#      how much of the DS arithmetic XLA contracted into FMAs.
+#      recombination at the program's inputs and outputs. FFMA is reported
+#      separately for XLA's elementwise kernels (the contraction question: DS
+#      relies on XLA not fusing its error terms) and for matmul-library kernels
+#      (ds_gemm, cuBLAS, emulation), which use hardware FMA on purpose.
 #
 # Output: results/gate_<gpu>_<label>.txt (+ ncu CSVs in results/gate_<gpu>_<label>/).
 set -uo pipefail
@@ -75,7 +81,11 @@ hdr = rows[0]
 col = {h: i for i, h in enumerate(hdr)}
 ops = ["dadd", "dmul", "dfma", "fadd", "fmul", "ffma"]
 keys = {o: f"sm__sass_thread_inst_executed_op_{o}_pred_on.sum" for o in ops}
+import re
+LIB = re.compile(r"ds_gemm|gemm|xmma|cublas|cutlass|emu|dot", re.I)
 tot = {o: 0.0 for o in ops}
+ffma_ew = ffma_lib = fp32_ew = 0.0
+n_lib = 0
 fp64_kernels = []
 data = [r for r in rows[2:] if len(r) == len(hdr)]
 for r in data:
@@ -86,6 +96,11 @@ for r in data:
         except (KeyError, ValueError):
             vals[o] = 0.0
         tot[o] += vals[o]
+    name = r[col["Kernel Name"]] if "Kernel Name" in col else ""
+    if LIB.search(name):
+        ffma_lib += vals["ffma"]; n_lib += 1
+    else:
+        ffma_ew += vals["ffma"]; fp32_ew += vals["fadd"] + vals["fmul"] + vals["ffma"]
     d = vals["dadd"] + vals["dmul"] + vals["dfma"]
     if d > 0:
         fp64_kernels.append((d, r[col.get("Kernel Name", 0)][:70]))
@@ -95,6 +110,8 @@ fp32 = tot["fadd"] + tot["fmul"] + tot["ffma"]
 print(f"  {w:<13} {mode:<4} kernels {len(data):>3}  FP64/elem {fp64 / e:>9.2f} (dadd {tot['dadd'] / e:.2f} dmul {tot['dmul'] / e:.2f} "
       f"dfma {tot['dfma'] / e:.2f})  FP32/elem {fp32 / e:>9.2f} (ffma {tot['ffma'] / e:.2f}, "
       f"{100 * tot['ffma'] / max(fp32, 1):.0f}% of FP32)")
+print(f"      FFMA in XLA elementwise kernels: {ffma_ew / e:.2f}/elem ({100 * ffma_ew / max(fp32_ew, 1):.1f}% of their FP32);"
+      f" in {n_lib} matmul-library kernel(s): {ffma_lib / e:.2f}/elem")
 for d, name in sorted(fp64_kernels, reverse=True)[:4]:
     print(f"      FP64 {d / e:8.2f}/elem in {name}")
 EOF
@@ -119,6 +136,8 @@ if [[ ${#FAILED[@]} -gt 0 ]]; then echo "[gate] setup/build failed, stopping"; e
 step "tests: run_tests.sh" bash tests/run_tests.sh
 step "tests: test_emu_gemm.py" python3 tests/test_emu_gemm.py
 step "strict mode: gate_strict.py" python3 tests/gate_strict.py
+step "baseline: bypass vs plain JAX (bench_f64_baseline.py, L=${DS_BASELINE_L:-64})" \
+    python3 -u tests/bench_f64_baseline.py ${DS_BASELINE_L:-64}
 step "coverage: check_fallback.py" python3 tests/check_fallback.py
 step "coverage: check_gauss_coverage.py" python3 tests/check_gauss_coverage.py
 

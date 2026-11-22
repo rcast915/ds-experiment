@@ -41,6 +41,14 @@ PROJECT_DIR="$HOME/ds-experiment"
 # the earlier CUDA 12.9 / JAX 0.10.1 image. Each tag gets its own .sif/sandbox.
 DS_TAG="${DS_TAG:-cuda13}"
 DS_IMAGE="docker://rcast915/ds-experiment:$DS_TAG"
+# Frozen image (PASC27): the cuda13 tag is pinned by its registry digest (pushed
+# 2026-11-19, logs/output/build_62691.out), so every GPU runs the identical image
+# even if the tag moves. DS_DIGEST= (empty) uses the tag itself.
+DS_DIGEST="${DS_DIGEST-sha256:c15f74db18d915b4a1f0506269ecfa6bd1ce7c209d7c0fc20f0e9aad158ac7b1}"
+if [ "$DS_TAG" = cuda13 ] && [ -n "$DS_DIGEST" ]; then
+    DS_IMAGE="docker://rcast915/ds-experiment@$DS_DIGEST"
+    DS_TAG="cuda13-${DS_DIGEST:7:12}"
+fi
 SIF="$LOCAL/ds-experiment-$DS_TAG.sif"
 
 echo "=== [1/3] Pulling Singularity image to \$LOCAL ==="

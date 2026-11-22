@@ -26,7 +26,18 @@ source for implementation details; this file holds what the code doesn't say.
   Nsight executed FP64/FP32/FFMA counts. **Passes on the H100** (job 65127,
   §5.11). Also `tests/run_cmd.sh` for one-off diagnostics (`DS_CMD=...`).
 
-**Next (§0.2):** Ray tags the freeze; then the frozen runs.
+**Frozen 2026-11-22** as tag `pasc27-freeze` (reviewer: "freeze it"); record
+in `FREEZE.md` (image digest, CUDA/cuBLAS/JAX/driver). Before tagging, the gate
+on the H100 (job 65136, same code, image pulled by digest) passed, including
+the **baseline recheck the reviewer asked for**: bypass 0.994× plain JAX
+(inside plain JAX's spread 131.5–133.2 ms), output bitwise identical; the
+1.16.3 program compiled natively 1.001×, bitwise identical. FFMA is now
+reported per kernel class: 0 in XLA elementwise kernels for DS Black-Scholes
+and DS Gaussian; the Gaussian's 240/entry are all in the 2 matmul-library
+kernels. The submit scripts now pull the image **by digest** (Stravinsky
+re-pulls once, under `ds-experiment-cuda13-c15f74db18d9.sif`).
+
+**Next (§0.2):** frozen runs, Blackwell first (gate, then four-way purification).
 
 ### 0.1 What was done on 2026-11-22
 
