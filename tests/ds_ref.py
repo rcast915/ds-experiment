@@ -63,11 +63,15 @@ def fast_two_sum(a, b):
 
 # ── DS pair arithmetic ────────────────────────────────────────────────────────
 
-def ds_add(ah, al, bh, bl):
+def ds_add(ah, al, bh, bl, renorm=False):
+    """As emitDsAdd. Its value equals Joldes-Muller-Popescu 2017 Algorithm 6
+    exactly; renorm=True adds Algorithm 6's final Fast2Sum (DS_ADD_RENORM=1),
+    which makes the pair identical too."""
     s1, e1 = two_sum(ah, bh)
     s2, e2 = two_sum(al, bl)
     t1, t2 = two_sum(s1, np.float32(s2 + e1))
-    return t1, np.float32(t2 + e2)
+    lo = np.float32(t2 + e2)
+    return fast_two_sum(t1, lo) if renorm else (t1, lo)
 
 
 def ds_sub(ah, al, bh, bl):

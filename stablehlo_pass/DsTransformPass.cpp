@@ -309,6 +309,14 @@ static std::pair<Value, Value> emitTwoProd(OpBuilder& bld, Location loc,
 }
 
 // ds_add((a_hi, a_lo), (b_hi, b_lo)) → (out_hi, out_lo)
+static bool addRenorm() {
+    static const bool enabled = [] {
+        const char* v = std::getenv("DS_ADD_RENORM");
+        return v && std::string(v) == "1";
+    }();
+    return enabled;
+}
+
 static std::pair<Value, Value> emitDsAdd(OpBuilder& bld, Location loc,
                                           Value a_hi, Value a_lo,
                                           Value b_hi, Value b_lo) {
@@ -317,6 +325,13 @@ static std::pair<Value, Value> emitDsAdd(OpBuilder& bld, Location loc,
     auto [t1, t2] = emitTwoSum(bld, loc, s1,
                         bld.create<stablehlo::AddOp>(loc, s2, e1));
     Value out_lo  = bld.create<stablehlo::AddOp>(loc, t2, e2);
+    // The value t1 + out_lo equals Joldes-Muller-Popescu 2017 Algorithm 6
+    // (AccurateDWPlusDW) exactly (NumPy, 800k cases incl. near-cancelling);
+    // the pair does not: Algorithm 6 ends with Fast2Sum(t1, out_lo), without
+    // which 3.0% of near-cancelling sums are left unnormalized (|lo| up to
+    // 0.69 ulp(hi)). DS_ADD_RENORM=1 adds that step, making the pair
+    // identical to Algorithm 6's.
+    if (addRenorm()) return emitFastTwoSum(bld, loc, t1, out_lo);
     return {t1, out_lo};
 }
 

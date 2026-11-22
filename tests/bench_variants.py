@@ -29,7 +29,7 @@ sys.path.insert(0, HERE)
 import bench_blackscholes as bs      # noqa: E402
 import hlo_kernel_io                 # noqa: E402
 
-VARIANT_VARS = ("DS_SPLIT", "DS_MUL_RENORM")
+VARIANT_VARS = ("DS_SPLIT", "DS_MUL_RENORM", "DS_ADD_RENORM")
 
 
 def parse_variant(spec):

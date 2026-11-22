@@ -22,6 +22,8 @@ import re
 import subprocess
 import sys
 
+ONLY = os.environ.get("CHECK_FALLBACK_ONLY")   # e.g. "erfc": run just these (comma-separated)
+
 FUNCS = {
     # name: (jax expression, math reference, input range)
     "erf":   ("jax.scipy.special.erf(x)", math.erf,   (-3.0, 3.0)),
@@ -60,6 +62,7 @@ def run(expr, rng, dtype, extra_env):
     out = r.stdout.strip().splitlines()
     data = json.loads(out[-1]) if r.returncode == 0 and out else None
     unsupported = sorted(set(re.findall(r"unsupported op '([^']+)'", r.stderr)))
+    run.last_stderr = r.stderr
     return data, unsupported, r.returncode
 
 
@@ -78,7 +81,10 @@ def main():
     print(f"{'fn':6s} {'DS err':>9s} {'f64 err':>9s} {'f32 err':>9s}  {'strict':>14s}  "
           f"unsupported ops (DS_WARN_UNSUPPORTED)  |  composites  |  ops in the lowered program")
     for name, (expr, ref, rng) in FUNCS.items():
+        if ONLY and name not in ONLY.split(","):
+            continue
         ds, unsup, _ = run(expr, rng, "float64", {"DS_WARN_UNSUPPORTED": "1"})
+        ds_err = run.last_stderr
         f64, _, _ = run(expr, rng, "float64", {"DS_BYPASS": "1"})
         f32, _, _ = run(expr, rng, "float32", {"DS_BYPASS": "1"})
         _, _, rc_strict = run(expr, rng, "float64", {"DS_STRICT": "1"})
@@ -87,6 +93,11 @@ def main():
         ops = [o.split(".", 1)[1] if o.startswith("stablehlo.") else o for o in (ds or {}).get("ops", [])]
         print(f"{name:6s} {e(ds)} {e(f64)} {e(f32)}  {strict:>14s}  {', '.join(unsup) or '-'}  |  "
               f"{', '.join((ds or {}).get('composites', [])) or '-'}  |  {' '.join(ops)}", flush=True)
+        if ds is None:
+            lines = [l for l in ds_err.splitlines()
+                     if l.strip() and not re.search(r"Jax plugin configuration|xla_cuda13|_check_cuda|plugin_module|"
+                                                    r"assert cuda_versions|^\s*\^+$|AssertionError|discover_pjrt", l)]
+            print("       DS run failed; last stderr lines:\n         " + "\n         ".join(lines[-25:]))
 
 
 if __name__ == "__main__":
