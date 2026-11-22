@@ -168,7 +168,7 @@ def run_structural_tests():
 
     def lower_to_mlir(fn, *args):
         # ShapeDtypeStruct avoids device execution and the PJRT double-
-        # registration crash (see handoff.md §Important Caveats).
+        # registration crash (see handoff_history.md §Important Caveats; handoff.md §6).
         return pass_ready(str(jax.jit(fn).lower(*args).compiler_ir()))
 
     def run_pass(mlir_text, tmp="/tmp/_ds_f64_test.mlir", extra_env=None):

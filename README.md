@@ -41,7 +41,7 @@ depends on the target:
   NVIDIA L40S, DS runs a Black-Scholes kernel (PARSEC) 1.08×–1.89× faster
   than native f64 for 1M–64M options, with price errors of about 2–4e-10
   against 1e-11 for f64 and 1e-2 for f32, reproducible to within 1% across
-  runs (`handoff.md` sections 12–13).
+  runs (`handoff_history.md` sections 12–13).
 - **Where f64 is cheap, it can't.** On an H100, which has strong f64
   hardware, the same kernel runs at about 0.16× of native f64. Whether DS
   wins comes down to how much more a GPU charges for f64 than for f32,
@@ -623,7 +623,7 @@ only `add`, `sub`, `mul`, and entry/exit conversion. It is missing
 `stablehlo.dot_general`, and the corresponding CUDA kernels do not exist yet.
 Bringing it to parity is a potential future direction: FFI kernels are simpler
 to write and maintain than MLIR C++ patterns, and for matmul-heavy workloads
-the fusion loss may be acceptable. See `Possible Next Steps` in `handoff.md`.
+the fusion loss may be acceptable. See `Possible Next Steps` in `handoff_history.md`.
 
 ### FMA safety
 
@@ -655,7 +655,7 @@ So for f64 programs the pass calls a dedicated DS matmul kernel instead
 (`cpp/ds_gemm`): every multiply-add is done in DS with real FMA and the
 accumulators are kept as DS pairs, giving ~5e-14 relative error at 2048²
 and, standalone on an L40S, about 3× the speed of cuBLAS's native f64
-(`handoff.md` section 14). The proxy plugin loads it and registers it with
+(`handoff_history.md` section 14). The proxy plugin loads it and registers it with
 XLA as the FFI target `ds_gemm`, so no user code is involved. It handles
 plain `A[M,K] @ B[K,N]`; for any other form, or if the kernel isn't
 registered, the pass leaves `dot_general` as a native f64 matmul:

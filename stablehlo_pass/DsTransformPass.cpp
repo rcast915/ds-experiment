@@ -44,7 +44,7 @@
 // negate/abs/compare/divide/sqrt ported from
 // double_single_ray/llvm-accuracy-analysis-k-test/double-single-lib
 // (double_binary32_neg/fabs/compare/div/sqrt) -- see that library for the
-// authoritative reference and handoff.md for port notes. The library's
+// authoritative reference and handoff_history.md for port notes. The library's
 // __two_mul (FMA-based) is not used as-is for divide/sqrt -- see
 // emitDsDiv's comment for why, and what's substituted instead. divide's
 // emitDsDiv also includes one deliberate correction beyond a literal
