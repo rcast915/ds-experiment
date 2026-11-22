@@ -32,5 +32,9 @@ tag. A later code change gets a new tag, and the runs it affects are redone.
 - erfc support: `lax.fmuladd` is lowered as multiply + add when the DS plugin
   is loaded (`pjrt_plugin/jax_plugin_ds`).
 
+Frozen runs: `tests/run_frozen.sh` runs the same list on every GPU (gate,
+purification, accuracy, Black-Scholes, Gaussian, matmul backends, FMA
+stand-in); use `FROZEN_SECTIONS` to pick sections.
+
 Each results file records its own versions (`tests/run_metadata.sh`).
 Check its `Commit` and `Image` lines against this file.

@@ -37,7 +37,12 @@ and DS Gaussian; the Gaussian's 240/entry are all in the 2 matmul-library
 kernels. The submit scripts now pull the image **by digest** (Stravinsky
 re-pulls once, under `ds-experiment-cuda13-c15f74db18d9.sif`).
 
-**Next (§0.2):** frozen runs, Blackwell first (gate, then four-way purification).
+**Next (§0.2):** frozen runs with `tests/run_frozen.sh` (one driver, same list on
+every GPU, `FROZEN_SECTIONS` picks a subset). Blackwell first: job 1
+`FROZEN_SECTIONS="gate purif"` (purification is the table the paper still
+lacks), job 2 the rest. H100 control: started by the agent on punakha.
+(The tag was moved once, right after creation and before any machine fetched
+it, to include `run_frozen.sh`; Ray approved.)
 
 ### 0.1 What was done on 2026-11-22
 
