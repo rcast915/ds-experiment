@@ -543,6 +543,38 @@ All cases finite; bounds 2^-23 (f32 output) and 2^-40 (pair). The DS divide on G
 
 Benchmarks (Black-Scholes etc.) were all measured with the Veltkamp split and need rerunning: full run on Stravinsky started 2026-11-21; H100 and L40S still to do.
 
+### 20. Split and multiply renormalization chosen: mask split + fast_two_sum in DS multiply (2026-11-22)
+
+`tests/run_variants.sh` (H100 punakha job 64817; Blackwell Stravinsky label 1121-2327), one build, variants by environment: `DS_SPLIT=veltkamp|scaled|mask`, `DS_MUL_RENORM=0|1`. Black-Scholes, HLO traffic from `hlo_kernel_io.py`, 5 rounds in rotated order, median ms (ratio to Veltkamp):
+
+| variant | Blackwell B/opt | Blackwell 16M | Blackwell 64M | H100 B/opt | H100 16M | H100 64M | BS rel err |
+|---|---|---|---|---|---|---|---|
+| veltkamp | 204 | 3.297 | 9.411 | 196 | 2.223 | 8.763 | 3.58e-10 |
+| mask | 252 | 3.930 (1.19) | 9.315 (0.99) | 172 | 2.094 (0.94) | 8.089 (0.92) | 3.58e-10 |
+| scaled | 204 | 3.387 (1.03) | 9.432 (1.00) | 180 | 2.234 (1.01) | 8.553 (0.98) | 3.58e-10 |
+| veltkamp+renorm | 180 | 3.103 (0.94) | 9.417 (1.00) | 220 | 2.344 (1.05) | 9.580 (1.09) | 2.58e-10 |
+| **mask+renorm** | **180** | **3.088 (0.94)** | 9.406 (1.00) | 212 | 2.246 (1.01) | 8.560 (0.98) | **2.58e-10** |
+| scaled+renorm | 180 | 3.161 (0.96) | 9.538 (1.01) | 204 | 2.384 (1.07) | 9.329 (1.07) | 2.58e-10 |
+
+Blackwell f64: 4.830 ms (16M), 16.075 ms (64M), so mask+renorm is 1.56× / 1.71× over f64. Bytes per option follow from XLA's device-specific fusion decisions, not from op counts (the renormalization adds ops and removes traffic on the Blackwell), so this is fragile to small changes in emitted code and must be rechecked on the L40S.
+
+**Default now: mask split + `DS_MUL_RENORM` on** (`DS_MUL_RENORM=0` and `DS_SPLIT=veltkamp|scaled` remain for A/B only; `tests/ds_ref.py` `ds_mul(renorm=True)` matches). Why renormalize: NumPy, 400k random products: without it 24% have |lo| > ulp(hi)/2 (up to 1 ulp) and the hi-first compare (`emitDsCompare`) misorders 1.35% of products against values within 1.5 ulp(hi); with it 0 and 0. DS add needs no change (0% unnormalized; its third two_sum renormalizes). All per-op suites pass with mask/scaled/veltkamp + renorm on both GPUs. Range test: mask passes everything; scaled fails only |a·b| in [FLT_MAX/4, FLT_MAX] (3/20000 non-finite: Veltkamp hi rounds up, so hi·2^13 overflows for |a| ≥ (2−2^-12)·2^127 and a_hi·b_hi within ~2^-12 of FLT_MAX); veltkamp fails all six sets.
+
+**Native f32 divide/sqrt vs correctly rounded (H100, `check_f32_div.py`, reference = f64 result rounded once, equal to NumPy's IEEE f32 on every input):** divide 29.7% off by 1 ulp, 0.09% by 2; sqrt 16.9% off by 1 ulp, never 2; the same in every exponent range.
+
+**Which math functions are transformed (H100, `check_fallback.py`, f64 inputs, exact reference from Python's `math`):**
+
+| fn | DS-run err | native f64 | native f32 | DS_STRICT=1 | path |
+|---|---|---|---|---|---|
+| erf | 2.08e-14 | 2.17e-16 | 2.22e-07 | ok | transformed (`chlo.erf` expanded before the pass) |
+| exp | 1.23e-14 | 2.20e-16 | 1.24e-07 | ok | transformed |
+| log | 1.51e-12 (relative error near log 1 = 0) | 2.15e-16 | 7.52e-08 | ok | transformed |
+| sqrt | 7.22e-15 | 0 | 9.08e-08 | ok | transformed |
+| log1p, expm1, tanh, sin, cos, pow, rsqrt | 2.2e-16 – 4.0e-16 (= native f64) | same | 0.8–2.6e-07 | abort (SIGABRT) | fallback to native f64 |
+| erfc | compile error through the plugin | 6.49e-16 | 3.45e-07 | exit 1 | **open** |
+
+A fallback runs in the program's own type (f64 here), not f32: handlers never redirect uses, so the unsupported op reads the original value whose producers stay alive, and everything downstream (operands not in dsMap) also runs natively. Cost: native f64 for that part, and the chain feeding it is computed twice when other ops also need its DS pair. `DS_STRICT=1` now fails the pass on such an op, and the plugin aborts.
+
 ### 6. Test Suite — Working ✅
 Confirmed 2026-06-19. Run from inside the container:
 ```bash
@@ -572,7 +604,7 @@ Key headline numbers (from the results files):
 | `negate`, `abs`, comparisons, `select` / `jnp.where`, `maximum` / `minimum` | ✅ |
 | `exp` / `log` | ✅ (see section 8) |
 | `sqrt(0)`, `x / 0` | ⚠️ NaN (not 0 / ±Inf) — property of the reference library's sequences |
-| Any other float op (`tanh`, `sin`, `power`, `erf`, `reshape`, …) | ❌ Untransformed; DS precision lost from that op on. `DS_WARN_UNSUPPORTED=1` reports them |
+| Other float ops (`tanh`, `sin`, `cos`, `power`, `log1p`, `expm1`, `rsqrt`, …; `erf` IS transformed, see section 20) | ❌ Untransformed: that op and everything downstream run natively in the program's type (f64 for f64 programs). `DS_WARN_UNSUPPORTED=1` reports them; `DS_STRICT=1` aborts |
 | Arithmetic with scalar constants (`a + 1.0`, `a * 0.5`) | ✅ |
 | `jnp.sum`, `jnp.mean` (single add/sub/mul reduce body) | ✅ |
 | `jnp.matmul` preceded by DS ops, `precision=HIGHEST` | ✅ |

@@ -74,11 +74,14 @@ def ds_sub(ah, al, bh, bl):
     return ds_add(ah, al, np.float32(-bh), np.float32(-bl))
 
 
-def ds_mul(ah, al, bh, bl):
+def ds_mul(ah, al, bh, bl, renorm=True):
+    """renorm=True matches the pass's default: the result is renormalized
+    with fast_two_sum, as double_binary32_mul does (DS_MUL_RENORM)."""
     p1, e1 = two_prod(ah, bh)
     cross = np.float32(ah * bl + al * bh)
     s, e2 = two_sum(p1, cross)
-    return s, np.float32(e1 + e2 + al * bl)
+    lo = np.float32(e1 + e2 + al * bl)
+    return fast_two_sum(s, lo) if renorm else (s, lo)
 
 
 def ds_div(ah, al, bh, bl):

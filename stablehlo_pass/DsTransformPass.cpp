@@ -331,10 +331,12 @@ static std::pair<Value, Value> emitDsSub(OpBuilder& bld, Location loc,
 }
 
 // ds_mul((a_hi, a_lo), (b_hi, b_lo)) → (out_hi, out_lo)
+// On by default (2026-11-22); DS_MUL_RENORM=0 restores the unnormalized
+// result, for A/B runs only.
 static bool mulRenorm() {
     static const bool enabled = [] {
         const char* v = std::getenv("DS_MUL_RENORM");
-        return v && std::string(v) == "1";
+        return !(v && std::string(v) == "0");
     }();
     return enabled;
 }
@@ -350,12 +352,17 @@ static std::pair<Value, Value> emitDsMul(OpBuilder& bld, Location loc,
     Value out_lo   = bld.create<stablehlo::AddOp>(loc,
                          bld.create<stablehlo::AddOp>(loc, e1, e2),
                          bld.create<stablehlo::MulOp>(loc, a_lo, b_lo));
-    // DS_MUL_RENORM=1: end with fast_two_sum(s, out_lo), as
-    // double_binary32_mul does. Without it the pair is not normalized:
+    // End with fast_two_sum(s, out_lo), as double_binary32_mul does
+    // (default; DS_MUL_RENORM=0 skips it). Without it the pair is not
+    // normalized:
     // in NumPy 24% of products had |lo| > ulp(hi)/2 (up to 1 ulp), and the
     // hi-first compare (emitDsCompare) misordered 1.35% of products against
     // values within 1.5 ulp(hi); with it, 0 and 0. Accuracy is the same.
     // |s| >= |out_lo| holds (s is the rounded sum, out_lo its error terms).
+    // Measured (tests/run_variants.sh, Black-Scholes 16M): it also changes
+    // XLA's kernel cuts. Blackwell 252 -> 180 B/option and 3.93 -> 3.09 ms
+    // with the mask split (Veltkamp: 3.30 ms); H100 within 2% of Veltkamp.
+    // Black-Scholes max rel err 3.6e-10 -> 2.6e-10.
     if (mulRenorm()) return emitFastTwoSum(bld, loc, s, out_lo);
     return {s, out_lo};
 }
