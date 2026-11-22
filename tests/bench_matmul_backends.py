@@ -3,13 +3,21 @@ error and device memory, to set DS_EMU_MIN_N (the DS kernel / emulation
 threshold) and to report emulation's memory use.
 
 Backends (plain A @ B, f64 inputs, each size and backend in its own process):
-  native    DS_BYPASS=1          XLA's own f64 matmul
-  ds        (default)            the DS matmul kernel (cpp/ds_gemm)
-  emu       DS_MATMUL=emu        cuBLAS FP64 emulation via emu_dgemm
-  cublas    DS_MATMUL=cublas     the same FFI call, emulation off
+  native      DS_BYPASS=1                      XLA's own f64 matmul (Triton GEMM)
+  xla-cublas  DS_BYPASS=1, Triton GEMM off     XLA calling cuBLAS DGEMM itself; against
+                                               'cublas' this isolates the cost of our FFI call
+  ds          (default)                        the DS matmul kernel (cpp/ds_gemm)
+  emu         DS_MATMUL=emu                    cuBLAS FP64 emulation via emu_dgemm (cuBLAS's
+                                               default strategy: it may decline small sizes)
+  emu-eager   + CUBLAS_EMULATION_STRATEGY=eager  emulate whenever possible
+  cublas      DS_MATMUL=cublas                 the same FFI call, emulation off
+DS_MM_BACKENDS=a,b selects some of them.
 
 Time: median of REPS calls after WARMUP. Error: ||C - A B||_F / ||A B||_F
-against NumPy f64. Memory: a second run of each with XLA preallocation off
+against NumPy f64, over the first 256 rows (so large n stays cheap on the CPU).
+A size that does not fit shows ERR with the error's last lines: the timing run
+uses XLA's default preallocation (75% of GPU memory reserved for XLA, so
+emulation's workspace must fit in the rest), the memory run preallocation off. Memory: a second run of each with XLA preallocation off
 and the platform allocator, so XLA holds only what it uses; reports device
 memory in use (cudaMemGetInfo) after one call minus before it, which includes
 cuBLAS's own workspace for emu/cublas.
@@ -22,9 +30,15 @@ import subprocess
 import sys
 
 SIZES = [int(a) for a in sys.argv[1:]] or [512, 1024, 1536, 2048, 3072, 4096, 8192]
-BACKENDS = [("native", {"DS_BYPASS": "1"}), ("ds", {}), ("emu", {"DS_MATMUL": "emu"}),
+BACKENDS = [("native", {"DS_BYPASS": "1"}),
+            ("xla-cublas", {"DS_BYPASS": "1", "XLA_FLAGS": "--xla_gpu_enable_triton_gemm=false"}),
+            ("ds", {}), ("emu", {"DS_MATMUL": "emu"}),
+            ("emu-eager", {"DS_MATMUL": "emu", "CUBLAS_EMULATION_STRATEGY": "eager"}),
             ("cublas", {"DS_MATMUL": "cublas"})]
-WARMUP, REPS = 5, 20
+ONLY = os.environ.get("DS_MM_BACKENDS")          # e.g. "native,emu": run only these
+if ONLY:
+    BACKENDS = [b for b in BACKENDS if b[0] in ONLY.split(",")]
+WARMUP, REPS = 5, 20            # n <= 8192; above it 1 warm-up and 3 calls (minutes per call natively)
 
 CHILD = r"""
 import ctypes, json, os, sys, time
@@ -56,13 +70,16 @@ if mode == "mem":
     after = mem_used()
     print(json.dumps({"mem_delta": None if before is None else after - before}))
     sys.exit(0)
+if n > 8192:
+    warmup, reps = 1, 3
 for _ in range(warmup):
     f(A, B).block_until_ready()
 t = []
 for _ in range(reps):
     t0 = time.perf_counter(); f(A, B).block_until_ready(); t.append(time.perf_counter() - t0)
-y = np.asarray(f(A, B))
-ref = a @ b
+rows = min(n, 256)
+y = np.asarray(f(A, B)[:rows])
+ref = a[:rows] @ b
 print(json.dumps({"ms": float(np.median(t)) * 1e3, "min_ms": float(np.min(t)) * 1e3,
                   "err": float(np.linalg.norm(y - ref) / np.linalg.norm(ref))}))
 """
@@ -88,6 +105,7 @@ def main():
     print(f"f64 A @ B through JAX; median of {REPS} calls after {WARMUP} warm-up; "
           "err = relative Frobenius vs NumPy f64; mem = device memory in use after one call minus before")
     print(f"  {'n':>6} " + " ".join(f"{b:>27s}" for b, _ in BACKENDS) + "   best")
+    print(f"  {'':>6} " + " ".join(f"{'ms     err   mem':>27s}" for _ in BACKENDS))
     registered = None
     for n in SIZES:
         cells, times = [], {}

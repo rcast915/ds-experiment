@@ -20,7 +20,12 @@ Runs, each in its own subprocess:
   f64        f64 inputs, DS_BYPASS=1                (native f64)
   DS         f64 inputs, plugin                     (DS elementwise + DS matmul kernel)
   DS native  f64 inputs, plugin, DS_GEMM_KERNEL=0   (DS elementwise, native f64 matmul)
+  DS + emu   f64 inputs, plugin, DS_MATMUL=emu      (DS elementwise, cuBLAS-emulated f64 matmul)
+  emu alone  f64 inputs, plugin, DS_ELEMENTWISE=0   (native f64 elementwise, emulated matmul)
   f32        f32 inputs, DS_BYPASS=1                (native f32)
+
+f64 / DS / DS + emu / emu alone are the four-way comparison (native, DS with
+its own matmul kernel, DS with emulated DGEMM, emulated DGEMM alone).
 
 Accuracy is measured against the exact density matrix from a NumPy f64
 eigendecomposition: ||P - P_exact||/||P_exact||, idempotency ||P^2 - P||/||P||,
@@ -172,6 +177,8 @@ MODES = [
     ("f64",        "float64", True,   {}),
     ("DS",         "float64", False,  {}),
     ("DS native",  "float64", False,  {"DS_GEMM_KERNEL": "0"}),
+    ("DS + emu",   "float64", False,  {"DS_MATMUL": "emu"}),
+    ("emu alone",  "float64", False,  {"DS_ELEMENTWISE": "0"}),
     ("f32",        "float32", True,   {}),
 ]
 
@@ -179,7 +186,7 @@ MODES = [
 def run_mode(dtype, bypass, extra_env, in_path, out_path):
     env = dict(os.environ)
     env["JAX_ENABLE_X64"] = "1"
-    for k in ("DS_BYPASS", "DS_GEMM_KERNEL", "DS_F32_MATMUL"):
+    for k in ("DS_BYPASS", "DS_GEMM_KERNEL", "DS_F32_MATMUL", "DS_MATMUL", "DS_ELEMENTWISE"):
         env.pop(k, None)
     if bypass:
         env["DS_BYPASS"] = "1"
@@ -256,7 +263,8 @@ def main():
     print("\nNotes:")
     print("  f64/run > 1 means that run is faster than native f64.")
     print("  Errors are against the exact density matrix from a NumPy f64 eigendecomposition.")
-    print("  DS = DS elementwise ops + DS matmul kernel; DS native = native f64 matmuls (DS_GEMM_KERNEL=0).")
+    print("  DS = DS elementwise ops + DS matmul kernel; DS native = native f64 matmuls (DS_GEMM_KERNEL=0);")
+    print("  DS + emu = DS elementwise + cuBLAS-emulated matmul; emu alone = native f64 elementwise + emulated matmul.")
     return 0
 
 
