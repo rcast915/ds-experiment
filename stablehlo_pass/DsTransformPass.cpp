@@ -311,10 +311,12 @@ static std::pair<Value, Value> emitTwoProd(OpBuilder& bld, Location loc,
 }
 
 // ds_add((a_hi, a_lo), (b_hi, b_lo)) → (out_hi, out_lo)
+// On by default (2026-11-22); DS_ADD_RENORM=0 restores the unnormalized
+// result, for A/B runs only.
 static bool addRenorm() {
     static const bool enabled = [] {
         const char* v = std::getenv("DS_ADD_RENORM");
-        return v && std::string(v) == "1";
+        return !(v && std::string(v) == "0");
     }();
     return enabled;
 }
@@ -331,8 +333,10 @@ static std::pair<Value, Value> emitDsAdd(OpBuilder& bld, Location loc,
     // (AccurateDWPlusDW) exactly (NumPy, 800k cases incl. near-cancelling);
     // the pair does not: Algorithm 6 ends with Fast2Sum(t1, out_lo), without
     // which 3.0% of near-cancelling sums are left unnormalized (|lo| up to
-    // 0.69 ulp(hi)). DS_ADD_RENORM=1 adds that step, making the pair
-    // identical to Algorithm 6's.
+    // 0.69 ulp(hi); GPU, H100: 3.2%). The final Fast2Sum (default;
+    // DS_ADD_RENORM=0 skips it) makes the pair identical to Algorithm 6's.
+    // Measured cost, Black-Scholes 16M: Blackwell +1.7% (180 B/option either
+    // way), H100 -2.8% (212 -> 188 B/option); 64M within 0.3%.
     if (addRenorm()) return emitFastTwoSum(bld, loc, t1, out_lo);
     return {t1, out_lo};
 }

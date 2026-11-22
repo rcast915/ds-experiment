@@ -62,12 +62,12 @@ previous code version.
 | item | status |
 |---|---|
 | Decide the split | ✅ mask split + renormalized multiply (§5.1) |
-| Fast2Sum | ✅ in multiply (default). ⏳ in add: `DS_ADD_RENORM`, cost being measured (§5.2) |
+| Fast2Sum | ✅ in multiply and add (both default, 2026-11-22); the add is now exactly Joldeș Algorithm 6 (§5.2) |
 | Mul/div range | ✅ full range at the top end (mask split). Small end unchanged (lo subnormal below ~1e-30) |
-| Fallback list, strict mode, coverage | ✅ list measured (§5.4); `DS_STRICT=1` aborts on fallbacks. ☐ erfc compile error |
+| Fallback list, strict mode, coverage | ✅ list measured (§5.4); `DS_STRICT=1` aborts on fallbacks. erfc: JAX lowers it with `vhlo.fma_v1`, apparently absent from the pass's StableHLO 1.16.3, so the compile fails (☐ confirm the error message) |
 | Black-Scholes error vs exact reference, 2 sizes on Blackwell | ✅ 16M and 64M (§5.1) |
-| Op counts for the FMA paragraph (were 17/product, 3,094 / 2,057) | ⏳ `tests/count_ds_ops.py` in `run_prefreeze.sh` |
-| Normalization of each op's output on the GPU | ⏳ `tests/check_normalized.py` (NumPy answer in §5.2) |
+| Op counts for the FMA paragraph (were 17/product, 3,094 / 2,057) | ✅ §5.8 |
+| Normalization of each op's output on the GPU | ✅ §5.2: all normalized with the defaults, except exp's exact ties |
 | Emulated-DGEMM backend in the pass + emulation-alone mode | ⏳ written 2026-11-22 (`DS_MATMUL`, `DS_ELEMENTWISE=0`, FFI target `emu_dgemm`; `tests/test_emu_gemm.py`, `tests/bench_matmul_backends.py`, `tests/run_emu.sh`); first GPU run pending. Spike results in §5.7 |
 | Gaussian-kernel workload | ☐ size it first (element-wise share, where f32 fails), then build it. Ask whether it needs erfc |
 | Freeze: tag the commit | ☐ after the items above |
@@ -164,7 +164,7 @@ So a fallback in an f64 program is native f64, not f32, at native-f64 cost.
 - **two_prod:** mask split (`emitSplit`, low 12 significand bits cleared),
   13 ops = 11 FP + 2 integer AND, plus 4 free bitcasts. Veltkamp was 17.
 - **Multiply:** ends with Fast2Sum (default since `5803211`).
-- **Add:** three two_sums with no final Fast2Sum, unless `DS_ADD_RENORM=1`.
+- **Add:** Joldeș Algorithm 6: three two_sums and a final Fast2Sum (default since 2026-11-22; `DS_ADD_RENORM=0` drops the Fast2Sum, A/B only).
 - **Divide and sqrt:** from double-single-lib, with the dropped residual
   term restored (H§8).
 - **exp and log:** ported from double-single-libm, tables in
@@ -181,7 +181,7 @@ So a fallback in an f64 program is native f64, not f32, at native-f64 cost.
 | `DS_RETURN_PAIRS=1` | pass | a value returned twice comes back as raw (hi, lo). Same SSA value only; `(a*b, a*b)` is two ops and returns (hi, hi) |
 | `DS_SPLIT=mask\|veltkamp\|scaled` | pass | split for A/B (default mask). veltkamp overflows above 8.3e34; scaled only in the top 0.02% below FLT_MAX |
 | `DS_MUL_RENORM=0` | pass | drop the multiply's Fast2Sum (A/B only) |
-| `DS_ADD_RENORM=1` | pass | Fast2Sum at the end of add (pending decision) |
+| `DS_ADD_RENORM=0` | pass | drop the add's final Fast2Sum (A/B only) |
 | `DS_GEMM_KERNEL=0` | plugin | don't register the DS matmul kernel |
 | `DS_MATMUL=ds\|emu\|cublas\|native\|auto` | pass | f64 plain-matmul backend: DS kernel (default), cuBLAS FP64 emulation via FFI `emu_dgemm` (`cpp/emu_gemm`), the same call without emulation, XLA native, or auto (emu when (MNK)^(1/3) ≥ `DS_EMU_MIN_N`, default 1536 until the head-to-head sets it) |
 | `DS_ELEMENTWISE=0` | pass | "emulation alone": only f64 matmuls change (to `DS_MATMUL`, default emu); everything else native f64 |
@@ -191,7 +191,7 @@ So a fallback in an f64 program is native f64, not f32, at native-f64 cost.
 | `DS_PASS_MODE=ffi`, `DS_TEST_PASSTHROUGH=1` | plugin | debug paths |
 
 `tests/ds_ref.py` is the NumPy reference and must match the pass: `ds_mul`
-renormalizes by default; `ds_add(renorm=)` follows `DS_ADD_RENORM`.
+and `ds_add` renormalize by default (`renorm=False` = the A/B switches).
 
 ## 5. Results that count (current code unless stated)
 
@@ -213,7 +213,7 @@ Times are median ms (ratio to Veltkamp):
   fusion cost model, not op counts. That makes them fragile, so recheck any
   change to emitted code with `bench_variants.py` on both GPUs.
 
-### 5.2 Normalization (NumPy reference; GPU check ⏳)
+### 5.2 Normalization (GPU, H100, 1M inputs per case, `check_normalized.py`; NumPy agrees)
 
 A pair is normalized when hi == RN(hi + lo).
 - **Add as emitted:** 0 failures on random inputs, but **3.0% under
@@ -224,7 +224,10 @@ A pair is normalized when hi == RN(hi + lo).
   Unnormalized products made the hi-first compare (`emitDsCompare`)
   misorder 1.35% of close pairs.
 - **Divide, sqrt, log:** 0.
-- **exp:** 44 in 20k exact ties (|lo| = ulp/2), which are harmless.
+- **exp:** 0.19% exact ties (|lo| = ulp/2 exactly), which are harmless.
+- **Add renormalization's cost** (Black-Scholes, 5 rotated rounds): Blackwell
+  16M +1.7% (3.144 vs 3.090 ms; 1.50× vs 1.53× over f64), 64M +0.3%, 180
+  B/option either way; H100 16M −2.8% (212 → 188 B/option). Adopted.
 
 ### 5.3 Why the speed is what it is (Blackwell, H§19)
 
@@ -264,6 +267,17 @@ A pair is normalized when hi == RN(hi + lo).
   - Purification: 3.95× at n = 4096.
   - Matmul: 2.86× at 2048² (H§17).
 - **H100:** DS is slower than f64 everywhere, being the control.
+
+### 5.8 Op counts (StableHLO the pass emits, `count_ds_ops.py`, H100 job 64824)
+
+Black-Scholes: native 117 (135 under JAX 0.10.1); old code (Veltkamp, no
+renormalization) DS 3,094 / FMA stand-in 2,057, reproducing the earlier
+counts; mask + mul renorm 3,208 / 2,171; + add renorm (now the default)
+3,271 / 2,234. Marginal ops per DS op on DS operands (constants included;
+FMA stand-in in brackets): add 20 → 23 with renorm; mul 34 [17] incl. 4
+free bitcasts (old 31 [14]); div 29; sqrt 41; exp 267; log 355. Per
+two_prod: 13 ops = 11 FP + 2 integer AND, plus 4 bitcasts (Veltkamp 17,
+FMA-based 2).
 
 ### 5.7 FP64 emulation spikes (Blackwell, 2026-11-13 and -19)
 
