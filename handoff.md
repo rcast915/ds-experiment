@@ -7,24 +7,37 @@ source for implementation details; this file holds what the code doesn't say.
 
 ---
 
-## 0. Where we left off (2026-11-22, ~23:15 UTC)
+## 0. Where we left off (2026-11-23, ~00:40 UTC)
 
-**The build is frozen.** Tag `pasc27-freeze` → commit `d3453d3` (pushed;
-record in `FREEZE.md`: image digest `sha256:c15f74db…`, CUDA 13.0.2, cuBLAS
-13.10.1.6, JAX 0.12.1, drivers). The tag was created on `cad21bd`, then moved
-once to `d3453d3` (adds `tests/run_frozen.sh`) before any machine fetched it;
-Ray approved. Commits after the tag (handoff edits only) don't change code —
-run frozen measurements from `git checkout pasc27-freeze`.
+**The frozen build is tag `pasc27-freeze2`** (record: `FREEZE.md`). The first
+tag `pasc27-freeze` (`d3453d3`) is superseded: its H100 control run (job
+65146, all sections passed) found (1) the "DS native" purification row used
+`DS_GEMM_KERNEL=0`, which under the `auto` default became emulation — now
+`DS_MATMUL=native`; (2) `auto`'s eager cuBLAS strategy made the H100 0.61× f64
+on purification n = 4096 (default strategy 0.97×) — `auto` now uses the default
+strategy with K ≥ 512 (on the Blackwell the default declined Gram K = 256 but
+engages at K = 512 and every shape `auto` sends it). Ray chose both fixes and a
+new tag. Quick H100 check (job 65167): rule tests pass; DS auto 0.98× at 4096.
+Commits after the tag are handoff edits only — run frozen measurements from
+`git checkout pasc27-freeze2`.
 
-**All paper numbers now come from `tests/run_frozen.sh`** (same list on every
-GPU, reviewer's order; `FROZEN_SECTIONS` picks a subset):
+**All paper numbers come from `tests/run_frozen.sh`** (same list on every GPU,
+reviewer's order; `FROZEN_SECTIONS` picks a subset):
 `gate purif accuracy bs gauss emu fma`.
+
+**H100 results on `pasc27-freeze` (job 65146)** are kept for reference only
+(`results/frozen_NVIDIA-H100-80GB-HBM3_65146.txt`): gate ✅ (strict 6/6,
+baseline bitwise 1.003×, FFMA 0 in elementwise kernels), Black-Scholes DS
+2.6e-10 / f64 1.2e-11 / f32 9.8e-3 at 16M, FMA stand-in 1.13–1.18× over DS.
+Everything except the purification "DS native"/"DS auto" rows and the
+`auto`-dependent Gaussian/matmul rows is unaffected by the fixes, but the
+paper should use the `pasc27-freeze2` run.
 
 ### 0.0 Waiting for
 
 | what | where | status | then |
 |---|---|---|---|
-| **H100 control, all sections** | punakha job **65146** (`logs/output/ds_65146.out`, `results/frozen_NVIDIA-H100-80GB-HBM3_65146.txt`, gate in `results/gate_NVIDIA-H100-80GB-HBM3_65146.txt`) | running since 22:40 UTC; `frozen : YES`; gate ✅, purification ✅, accuracy ✅ at 23:06; bs/gauss/emu/fma left (~1 h, estimate) | check `grep -E "^frozen\|\[frozen\]"`; write the H100 control tables into §5 (mark "frozen"); send to reviewer in Ray's voice |
+| **H100 control on `pasc27-freeze2`, all sections** | punakha, job number in `git log`/below (`logs/output/ds_<job>.out`, `results/frozen_NVIDIA-H100-80GB-HBM3_<job>.txt`) | started ~00:40 UTC; ~40 min (job 65146 took 37 min) | check `grep -E "^frozen\|\[frozen\]"` (must say `pasc27-freeze2`); write the H100 control tables into §5 (mark "frozen"); send to reviewer in Ray's voice |
 | **Blackwell job 1: gate + purification** | Stravinsky, Ray | **not started — the GPU is in use by someone else**; Ray starts it when `nvidia-smi` shows no processes. ~45–60 min incl. a one-time image re-pull (digest pin) | four-way purification table → reviewer first (the one result the paper has no numbers for); check the gate (strict 6/6, baseline bitwise, FFMA 0 in elementwise kernels — the reviewer needs this number from the Blackwell for the contraction claim) |
 | **Blackwell job 2: accuracy bs gauss emu fma** | Stravinsky, Ray, after job 1 | not started; ~1–1.5 h (estimate) | per-op table (erf, erfc), range sweep, Black-Scholes vs reference and with f32, Gaussian pair (n = 16384, m = 64 / 4096), backend sweep, FMA stand-in with recounted ops |
 | **L40S** | Bridges-2, Ray, week of 23 Nov | hardware not here yet | `sbatch --export=ALL,DS_JOB_SCRIPT=tests/run_frozen.sh submit_l40s.sh`; recheck the matmul cut-offs there (measured on the Blackwell only) |
@@ -33,7 +46,7 @@ GPU, reviewer's order; `FROZEN_SECTIONS` picks a subset):
 **Blackwell commands** (Ray; one job at a time; GPU must be free):
 
 ```bash
-git pull && git checkout pasc27-freeze && FROZEN_SECTIONS="gate purif" DS_JOB_SCRIPT=tests/run_frozen.sh \
+git fetch --tags && git checkout pasc27-freeze2 && FROZEN_SECTIONS="gate purif" DS_JOB_SCRIPT=tests/run_frozen.sh \
     setsid nohup bash submit_blackwell.sh > logs/output/frozen1_stravinsky.out 2>&1 < /dev/null &
 # after job 1 finished:
 FROZEN_SECTIONS="accuracy bs gauss emu fma" DS_JOB_SCRIPT=tests/run_frozen.sh \
@@ -41,7 +54,7 @@ FROZEN_SECTIONS="accuracy bs gauss emu fma" DS_JOB_SCRIPT=tests/run_frozen.sh \
 grep -E "^frozen|\[frozen\]" logs/output/frozen1_stravinsky.out    # status
 ```
 
-First line of each results file must read `frozen   : YES, tag pasc27-freeze`;
+First line of each results file must read `frozen   : YES, tag pasc27-freeze2`;
 check the GPU-process list at the end of the log (only `/usr/bin/python3` is ours).
 
 **Open, not blocking:** GPU-busy guard / "emulated?" column / per-process
@@ -300,7 +313,7 @@ So a fallback in an f64 program is native f64, not f32, at native-f64 cost.
 | `DS_MUL_RENORM=0` | pass | drop the multiply's Fast2Sum (A/B only) |
 | `DS_ADD_RENORM=0` | pass | drop the add's final Fast2Sum (A/B only) |
 | `DS_GEMM_KERNEL=0` | plugin | don't register the DS matmul kernel |
-| `DS_MATMUL=ds\|emu\|emu-eager\|cublas\|native\|auto` | pass | f64 plain-matmul backend (**default `auto`**; `emu` when `DS_ELEMENTWISE=0`): DS kernel, cuBLAS FP64 emulation via FFI `emu_dgemm` (`cpp/emu_gemm`; cuBLAS's heuristic may decline a size), emulation forced at every size (`emu-eager`: eager strategy on the call's own handle, `emulate = 2`), the same call without emulation, XLA native, or auto (emu, eager strategy, when (MNK)^(1/3) ≥ `DS_EMU_MIN_N` = 1536 **and** K ≥ `DS_EMU_MIN_K` = 256 **and** M, N ≥ `DS_EMU_MIN_MN` = 512; else the DS kernel) |
+| `DS_MATMUL=ds\|emu\|emu-eager\|cublas\|native\|auto` | pass | f64 plain-matmul backend (**default `auto`**; `emu` when `DS_ELEMENTWISE=0`): DS kernel, cuBLAS FP64 emulation via FFI `emu_dgemm` (`cpp/emu_gemm`; cuBLAS's heuristic may decline a size), emulation forced at every size (`emu-eager`: eager strategy on the call's own handle, `emulate = 2`), the same call without emulation, XLA native, or auto (emu, cuBLAS default strategy, when (MNK)^(1/3) ≥ `DS_EMU_MIN_N` = 1536 **and** K ≥ `DS_EMU_MIN_K` = 512 **and** M, N ≥ `DS_EMU_MIN_MN` = 512; else the DS kernel) |
 | `DS_ELEMENTWISE=0` | pass | "emulation alone": only f64 matmuls change (to `DS_MATMUL`, default emu); everything else native f64 |
 | `DS_EMU_GEMM=0` | plugin | don't register `emu_dgemm` |
 | `DS_F32_MATMUL=1` | pass | old f32-accurate 4-GEMM matmul |

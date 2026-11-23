@@ -19,7 +19,7 @@ converge to f64 accuracy (checked against NumPy).
 Runs, each in its own subprocess:
   f64        f64 inputs, DS_BYPASS=1                (native f64)
   DS         f64 inputs, plugin                     (DS elementwise + DS matmul kernel)
-  DS native  f64 inputs, plugin, DS_GEMM_KERNEL=0   (DS elementwise, native f64 matmul)
+  DS native  f64 inputs, plugin, DS_MATMUL=native  (DS elementwise, native f64 matmul)
   DS auto    f64 inputs, plugin, default DS_MATMUL=auto (shape-aware rule)
   DS + emu   f64 inputs, plugin, DS_MATMUL=emu      (DS elementwise, cuBLAS-emulated f64 matmul)
   emu alone  f64 inputs, plugin, DS_ELEMENTWISE=0   (native f64 elementwise, emulated matmul)
@@ -178,7 +178,7 @@ MODES = [
     ("f64",        "float64", True,   {}),
     ("DS",         "float64", False,  {"DS_MATMUL": "ds"}),
     ("DS auto",    "float64", False,  {}),
-    ("DS native",  "float64", False,  {"DS_GEMM_KERNEL": "0"}),
+    ("DS native",  "float64", False,  {"DS_MATMUL": "native"}),
     ("DS + emu",   "float64", False,  {"DS_MATMUL": "emu"}),
     ("emu alone",  "float64", False,  {"DS_ELEMENTWISE": "0"}),
     ("f32",        "float32", True,   {}),
@@ -265,7 +265,7 @@ def main():
     print("\nNotes:")
     print("  f64/run > 1 means that run is faster than native f64.")
     print("  Errors are against the exact density matrix from a NumPy f64 eigendecomposition.")
-    print("  DS = DS elementwise ops + DS matmul kernel; DS native = native f64 matmuls (DS_GEMM_KERNEL=0);")
+    print("  DS = DS elementwise ops + DS matmul kernel; DS native = native f64 matmuls (DS_MATMUL=native);")
     print("  DS + emu = DS elementwise + cuBLAS-emulated matmul; emu alone = native f64 elementwise + emulated matmul.")
     return 0
 

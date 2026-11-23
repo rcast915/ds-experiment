@@ -103,7 +103,7 @@ def structural():
           has(out, "@ds_gemm") or has(out, '"ds_gemm"'), out[:200])
     check("default: no emu_dgemm", not has(out, "emu_dgemm"))
     out = run_pass(mm2k, both)
-    check("default (DS_MATMUL unset) is auto: n=2048 -> emu_dgemm, eager", has(out, "emu_dgemm") and has(out, "emulate = 2"))
+    check("default (DS_MATMUL unset) is auto: n=2048 -> emu_dgemm, default strategy (emulate = 1)", has(out, "emu_dgemm") and has(out, "emulate = 1"))
     out = run_pass(mm2k, dict(both, DS_MATMUL="ds"))
     check("DS_MATMUL=ds: n=2048 -> DS kernel", "ds_gemm" in out and "emu_dgemm" not in out)
     out = run_pass(mm1k, dict(both, DS_MATMUL="emu"))
@@ -124,14 +124,15 @@ def structural():
     check("DS_MATMUL=auto: n=1024 below DS_EMU_MIN_N=1536 -> DS kernel",
           "ds_gemm" in out1 and "emu_dgemm" not in out1)
     check("DS_MATMUL=auto: n=2048 -> emu_dgemm", "emu_dgemm" in out2)
-    check("DS_MATMUL=auto: emulation uses the eager strategy (emulate = 2)", "emulate = 2" in out2)
+    check("DS_MATMUL=auto: emulation uses cuBLAS's default strategy (emulate = 1)", "emulate = 1" in out2)
     # Rectangular rule (min K and min M, N as well as the cube root).
-    for (m, k, n), want, why in [((4096, 128, 4096), "ds_gemm", "Gram K=128 < DS_EMU_MIN_K=256"),
-                                 ((4096, 256, 4096), "emu_dgemm", "Gram K=256"),
+    for (m, k, n), want, why in [((4096, 128, 4096), "ds_gemm", "Gram K=128 < DS_EMU_MIN_K=512"),
+                                 ((4096, 256, 4096), "ds_gemm", "Gram K=256 < DS_EMU_MIN_K=512"),
+                                 ((4096, 512, 4096), "emu_dgemm", "Gram K=512"),
                                  ((8192, 8192, 256), "ds_gemm", "final N=256 < DS_EMU_MIN_MN=512"),
                                  ((4096, 4096, 512), "emu_dgemm", "final N=512"),
                                  ((256, 8192, 8192), "ds_gemm", "M=256 < DS_EMU_MIN_MN"),
-                                 ((2048, 256, 2048), "ds_gemm", "K=256 but (MNK)^(1/3)=1024 < 1536")]:
+                                 ((1024, 1024, 1024), "ds_gemm", "K=1024 but (MNK)^(1/3)=1024 < 1536")]:
         t = lowered_rect(m, k, n)
         if t is None:
             check(f"auto {m}x{k}.{k}x{n}: lowering", False)

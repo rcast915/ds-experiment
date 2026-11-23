@@ -1127,23 +1127,26 @@ struct DsTransformPass
     // DS_MATMUL=auto picks emulation only when all three hold (Blackwell,
     // 2026-11-22, handoff §5.9-5.10): (MNK)^(1/3) >= emuMinN (square
     // crossover 1024-1536), K >= emuMinK (Gram n x d . d x n: DS kernel faster
-    // at d <= 128, emulation at d >= 256 for n = 2048-8192), and M, N >= emuMinMN
-    // (n x n . n x m: DS kernel faster at m <= 256, emulation at m >= 512 for
-    // n = 4096-16384; small M assumed like small N, not measured).
+    // at d <= 128, eager emulation at d >= 256, but cuBLAS's default strategy
+    // declines d = 256 and engages from d = 512, n = 2048-8192), and
+    // M, N >= emuMinMN (n x n . n x m: DS kernel faster at m <= 256, emulation
+    // at m >= 512 for n = 4096-16384; small M assumed like small N, not
+    // measured).
     double emuMinN = 1536;
-    double emuMinK = 256;
+    double emuMinK = 512;
     double emuMinMN = 512;
     bool elementwise = true;
 
     enum class MatmulBackend { Native, DsKernel, Emu, Cublas };
-    // emulate attribute for an Emu call: emu-eager and auto use cuBLAS's eager
-    // strategy (auto has already decided emulation pays; the default heuristic
-    // declined shapes where eager emulation is 3.9x faster, e.g. Gram 4096 x 256
-    // on the Blackwell, and then ran plain DGEMM); emu leaves the choice to
-    // cuBLAS's default heuristic.
+    // emulate attribute for an Emu call: emu-eager forces cuBLAS's eager
+    // strategy; emu and auto leave the choice to cuBLAS's default heuristic.
+    // auto keeps the default because on a GPU with fast FP64 the heuristic
+    // declines emulation correctly (H100: purification n = 4096, eager 0.61x
+    // f64 vs default 0.97x); on the Blackwell the default engages at every
+    // shape auto sends it (K >= 512, M, N >= 512) and matches eager's speed.
     int64_t emuLevel(MatmulBackend m) const {
         if (m != MatmulBackend::Emu) return 0;
-        return (matmulMode == "emu-eager" || matmulMode == "auto") ? 2 : 1;
+        return matmulMode == "emu-eager" ? 2 : 1;
     }
     MatmulBackend pickMatmul(stablehlo::DotGeneralOp dot) const {
         if (!isPlainMatmul(dot)) return MatmulBackend::Native;

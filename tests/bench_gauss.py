@@ -229,7 +229,7 @@ def cube_root_work(m, k, n):
 
 def auto_pick(m, k, n):
     """The pass's DS_MATMUL=auto rule for A[m,k] @ B[k,n] (defaults; DsTransformPass.cpp pickMatmul)."""
-    emu = cube_root_work(m, k, n) >= EMU_MIN_N and k >= 256 and m >= 512 and n >= 512
+    emu = cube_root_work(m, k, n) >= EMU_MIN_N and k >= 512 and m >= 512 and n >= 512
     return "emu" if emu else "DS kernel"
 
 

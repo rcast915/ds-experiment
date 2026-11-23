@@ -1,7 +1,18 @@
 # PASC27 frozen build
 
-Tag `pasc27-freeze` (this commit). Every number in the paper comes from this
-tag. A later code change gets a new tag, and the runs it affects are redone.
+Tag **`pasc27-freeze2`** (this commit). Every number in the paper comes from
+this tag. A later code change gets a new tag, and the runs it affects are redone.
+
+`pasc27-freeze` (commit `d3453d3`) is superseded. Its H100 control run (job
+65146) found two problems, fixed here:
+- The "DS native" purification row relied on `DS_GEMM_KERNEL=0`, which under
+  the `auto` default sends large matmuls to emulation. It now sets
+  `DS_MATMUL=native`.
+- `auto` used cuBLAS's eager strategy, which on the H100 forces emulation
+  slower than FP64 (purification n = 4096: 0.61× f64, against 0.97× with the
+  default strategy). `auto` now uses the default strategy, and the Gram cut-off
+  is K ≥ 512. On the Blackwell the default strategy engages at K = 512, but it
+  declined K = 256.
 
 ## Software (all GPUs run the same container image)
 
@@ -19,14 +30,15 @@ tag. A later code change gets a new tag, and the runs it affects are redone.
 
 | GPU | host | driver | gate |
 |---|---|---|---|
-| H100 80GB HBM3 | punakha (UTEP), Slurm | 595.71.05 | passed 2026-11-22, job 65136 (pre-tag, same code) |
+| H100 80GB HBM3 | punakha (UTEP), Slurm | 595.71.05 | pending on `pasc27-freeze2` (`pasc27-freeze`: passed, job 65146) |
 | RTX PRO 6000 Blackwell Server Edition | Stravinsky (UO NIC) | 610.43.02 | pending |
 | L40S | Bridges-2 (PSC) | tbd | pending |
 
 ## Defaults at the freeze
 
-- `DS_MATMUL=auto`. Emulation runs when (MNK)^(1/3) ≥ 1536 and K ≥ 256 and
-  M, N ≥ 512, with cuBLAS's eager strategy; otherwise the DS kernel runs.
+- `DS_MATMUL=auto`. Emulation runs when (MNK)^(1/3) ≥ 1536 and K ≥ 512 and
+  M, N ≥ 512, with cuBLAS's default strategy; otherwise the DS kernel runs.
+  `DS_MATMUL=emu-eager` forces emulation at every size.
 - Mask split. Multiply and add both end with Fast2Sum (the add is Joldeș
   Algorithm 6).
 - erfc support: `lax.fmuladd` is lowered as multiply + add when the DS plugin

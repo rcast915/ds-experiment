@@ -14,7 +14,7 @@ subprocess:
   f64          f64 inputs, DS_BYPASS=1                     (native f64)
   DS           f64 inputs, plugin active, default          (the DS matmul kernel,
                                                             cpp/ds_gemm)
-  DS native    same, DS_GEMM_KERNEL=0                      (fallback: native f64 matmul)
+  DS native    same, DS_MATMUL=native                      (native f64 matmul)
   DS 4-GEMM    f64 inputs, plugin, DS_F32_MATMUL=1         (4-GEMM decomposition,
                                                             default precision)
   4-GEMM hi    same, precision=HIGHEST
@@ -97,7 +97,7 @@ CONFIGS = [
     # label,         dtype,     precision, bypass, extra env
     ("f64",          "float64", "default", True,   {}),
     ("DS",           "float64", "default", False,  {"DS_MATMUL": "ds"}),
-    ("DS native",    "float64", "default", False,  {"DS_GEMM_KERNEL": "0"}),
+    ("DS native",    "float64", "default", False,  {"DS_MATMUL": "native"}),
     ("DS 4-GEMM",    "float64", "default", False,  {"DS_F32_MATMUL": "1"}),
     ("4-GEMM hi",    "float64", "highest", False,  {"DS_F32_MATMUL": "1"}),
     ("f32",          "float32", "default", True,   {}),
