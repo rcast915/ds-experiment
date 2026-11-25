@@ -1,0 +1,70 @@
+GPU      : NVIDIA H100 80GB HBM3
+Date     : 2026-11-25T06:45:03-07:00
+Host     : hopper001.utep.edu
+Commit   : pasc27-freeze2-1-gde6efb765723-dirty
+WARNING  : uncommitted changes in: handoff.md tests/run_exact_ref.sh 
+Driver   : 595.71.05
+CUDA     : 13.0 (toolkit in container)
+Python   : 3.12.3
+JAX      : jax 0.12.1, jaxlib 0.12.1
+NumPy    : 2.5.5
+cuBLAS   : 13.10.1.6 (pip wheel used by JAX)
+cuDNN    : 9.28.1.4
+Image    : docker://rcast915/ds-experiment@sha256:c15f74db18d915b4a1f0506269ecfa6bd1ce7c209d7c0fc20f0e9aad158ac7b1, pulled 2026-11-25, sif sha256 f66c6c9b3c916899...
+
+CUBLAS_EMULATION_STRATEGY=eager
+[ds_setup] Step 1: disable JAX CUDA auto-registration
+  xla_cuda13 already disabled
+  jax_cuda13_plugin already disabled
+[ds_setup] Step 1b: JAX-side lowering companion (jax_plugins.ds_lowering: fmuladd as mul+add)
+  linked /usr/local/lib/python3.12/dist-packages/jax_plugins/ds_lowering -> pjrt_plugin/jax_plugin_ds
+[ds_setup] Step 2: build PJRT plugin
+ninja: Entering directory `pjrt_plugin/build'
+ninja: no work to do.
+[ds_setup] Step 2b: build DS matmul kernel library (cpp/ds_gemm)
+ninja: Entering directory `cpp/ds_gemm/build/ffi'
+ninja: no work to do.
+  OK: cpp/ds_gemm/build/ffi/libds_gemm_ffi.so
+[ds_setup] Step 2c: build emulated DGEMM library (cpp/emu_gemm, cuBLAS FP64 emulation)
+ninja: Entering directory `cpp/emu_gemm/build'
+ninja: no work to do.
+  OK: cpp/emu_gemm/build/libemu_dgemm_ffi.so
+[ds_setup] Step 3: verify
+  OK: [2. 4. 6. 8.]
+
+Ready. Activate DS with:
+  PJRT_NAMES_AND_LIBRARY_PATHS="cuda:/src/ds_experiment/pjrt_plugin/build/libds_pjrt_plugin.so"
+==============================================================================================================
+  Density-matrix purification (canonical, 25 iterations = 50 matmuls), 2D tight-binding, half filling
+  warmup=2, reps=5, median wall time per full purification
+==============================================================================================================
+
+  Pass coverage check: 2 iterations lowered: 4 DS kernel calls, 0 remaining dot_general, 0 untransformed ops -- OK
+
+  n = 2116  (L = 46, ne = 1058, gap 1.91)  started 13:45:08 UTC
+  run                ms  f64/run   ||P-Pexact||  ||P^2-P|| |tr P - ne| energy err  done (UTC)
+  --------------------------------------------------------------------------------------------
+  f64             22.48    1.00x        1.6e-14    1.5e-15     4.5e-13    1.3e-15  13:45:14
+  DS             258.83    0.09x        2.5e-13    3.0e-14     8.2e-12    2.2e-14  13:45:22
+  DS auto         47.53    0.47x        1.5e-14    1.8e-15     0.0e+00    0.0e+00  13:45:30
+  DS native       23.38    0.96x        2.3e-14    4.3e-15     3.2e-12    2.3e-15  13:45:39
+  DS + emu        47.39    0.47x        1.5e-14    1.8e-15     0.0e+00    0.0e+00  13:45:47
+  emu alone       45.96    0.49x        5.1e-15    1.5e-15     4.5e-13    0.0e+00  13:45:50
+  f32              6.74    3.33x        7.1e-04    1.6e-04     1.1e-02    6.7e-05  13:45:55
+
+  n = 4096  (L = 64, ne = 2048, gap 1.91)  started 13:45:58 UTC
+  run                ms  f64/run   ||P-Pexact||  ||P^2-P|| |tr P - ne| energy err  done (UTC)
+  --------------------------------------------------------------------------------------------
+  f64            130.81    1.00x        2.8e-14    4.9e-15     9.1e-13    3.7e-15  13:46:04
+  DS            1732.12    0.08x        3.7e-13    9.2e-14     3.6e-11    2.2e-14  13:46:24
+  DS auto        218.36    0.60x        8.0e-14    7.8e-14     5.4e-11    1.4e-14  13:46:34
+  DS native      136.76    0.96x        3.8e-14    2.2e-14     2.3e-11    5.3e-15  13:46:45
+  DS + emu       220.10    0.59x        8.0e-14    7.8e-14     5.4e-11    1.4e-14  13:46:55
+  emu alone      213.56    0.61x        6.8e-15    6.0e-16     0.0e+00    0.0e+00  13:47:01
+  f32             23.04    5.68x        7.1e-04    1.7e-04     3.2e-04    6.8e-05  13:47:06
+
+Notes:
+  f64/run > 1 means that run is faster than native f64.
+  Errors are against the exact density matrix from a NumPy f64 eigendecomposition.
+  DS = DS elementwise ops + DS matmul kernel; DS native = native f64 matmuls (DS_MATMUL=native);
+  DS + emu = DS elementwise + cuBLAS-emulated matmul; emu alone = native f64 elementwise + emulated matmul.

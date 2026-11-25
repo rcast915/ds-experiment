@@ -1,0 +1,244 @@
+GPU      : NVIDIA H100 80GB HBM3
+Date     : 2026-11-25T06:15:24-07:00
+Host     : hopper001.utep.edu
+Commit   : pasc27-freeze2-dirty
+WARNING  : uncommitted changes in: handoff.md 
+Driver   : 595.71.05
+CUDA     : 13.0 (toolkit in container)
+Python   : 3.12.3
+JAX      : jax 0.12.1, jaxlib 0.12.1
+NumPy    : 2.5.5
+cuBLAS   : 13.10.1.6 (pip wheel used by JAX)
+cuDNN    : 9.28.1.4
+Image    : docker://rcast915/ds-experiment@sha256:c15f74db18d915b4a1f0506269ecfa6bd1ce7c209d7c0fc20f0e9aad158ac7b1, pulled 2026-11-25, sif sha256 c7c66c47d5eef1a3...
+
+
+######## [13:15:25 UTC] setup: ds_setup.sh
+[ds_setup] Step 1: disable JAX CUDA auto-registration
+  xla_cuda13 already disabled
+  jax_cuda13_plugin already disabled
+[ds_setup] Step 1b: JAX-side lowering companion (jax_plugins.ds_lowering: fmuladd as mul+add)
+  linked /usr/local/lib/python3.12/dist-packages/jax_plugins/ds_lowering -> pjrt_plugin/jax_plugin_ds
+[ds_setup] Step 2: build PJRT plugin
+ninja: Entering directory `pjrt_plugin/build'
+ninja: no work to do.
+[ds_setup] Step 2b: build DS matmul kernel library (cpp/ds_gemm)
+ninja: Entering directory `cpp/ds_gemm/build/ffi'
+ninja: no work to do.
+  OK: cpp/ds_gemm/build/ffi/libds_gemm_ffi.so
+[ds_setup] Step 2c: build emulated DGEMM library (cpp/emu_gemm, cuBLAS FP64 emulation)
+ninja: Entering directory `cpp/emu_gemm/build'
+ninja: no work to do.
+  OK: cpp/emu_gemm/build/libemu_dgemm_ffi.so
+[ds_setup] Step 3: verify
+  OK: [2. 4. 6. 8.]
+
+Ready. Activate DS with:
+  PJRT_NAMES_AND_LIBRARY_PATHS="cuda:/src/ds_experiment/pjrt_plugin/build/libds_pjrt_plugin.so"
+[exactref] OK: setup: ds_setup.sh
+
+######## [13:15:28 UTC] build: mlir-ds-opt
+ninja: Entering directory `stablehlo_pass/build'
+ninja: no work to do.
+[exactref] OK: build: mlir-ds-opt
+
+######## [13:15:28 UTC] per-op vs 50-digit reference (diag_ds_ops_mp.py)
+====================================================================================================
+  DS per-operation accuracy vs 50-digit decimal reference; 1,000,000 random inputs per op
+  DS: raw (hi, lo) via DS_RETURN_PAIRS=1, error in units of 2^-49
+  f64: native (DS_BYPASS=1), error in units of 2^-53
+====================================================================================================
+
+[add]
+  random, exponents in [-30, 30]  (n=1,000,000)
+    DS  max       3.27   p99.9      1.99   median   0.132   at a=807.32916512369866, b=-2061.5624406992574
+    f64 max       1.00   p99.9      0.98   median   0.309   at a=0.10236722912515811, b=0.022638359863531562
+  cancellation b ~ -a (rel. diff 2^-10..2^-40)  (n=50,000)
+    DS  max       0.00   p99.9      0.00   median   0.000   at a=-0.018341233509946597, b=0.018341233501999732
+    f64 max       0.00   p99.9      0.00   median   0.000   at a=-0.018341233509946597, b=0.018341233501999732
+
+[mul]
+  random, exponents in [-60, 60]  (n=1,000,000)
+    DS  max 1072290.76   p99.9   9572.78   median   0.295   at a=-1.0532380065753989e-18, b=-9.5560555818333524e-19
+    f64 max       1.00   p99.9      0.96   median   0.346   at a=-1.6284779355016219e-11, b=-1.3318683838233211e-08
+  operand near Veltkamp limit, |a| in [2^110, 2^120]  (n=50,000)
+    DS  max       2.94   p99.9      2.31   median   0.289   at a=5.0380078250064508e+33, b=-0.28127274298190397
+    f64 max       1.00   p99.9      0.96   median   0.347   at a=-9.4473681650916656e+35, b=0.70406741259889194
+
+[div]
+  random, exponents in [-60, 60]  (n=1,000,000)
+    DS  max  414881.51   p99.9   5554.24   median   0.501   at a=-8.7080197106022998e-19, b=1.0147428574829117e+18
+    f64 max       1.00   p99.9      0.96   median   0.347   at a=20966585611814.312, b=-40918815541.850037
+  divisor near Veltkamp limit, |b| in [2^110, 2^120]  (n=50,000)
+    DS  max      12.34   p99.9      7.81   median   0.495   at a=1.9501029532521766e+35, b=-8.2915370818854013e+34
+    f64 max       1.00   p99.9      0.96   median   0.346   at a=-9.5387925953980047e+34, b=3.8093487280325931e+35
+  dividend large, |a| in [2^110, 2^120]  (n=50,000)
+    DS  max      13.83   p99.9      8.24   median   0.495   at a=-2.2371465183573636e+34, b=-0.45830646689687438
+    f64 max       0.99   p99.9      0.96   median   0.346   at a=2.0491738170474887e+35, b=-0.61245006939047641
+
+[sqrt]
+  random, x in [2^-120, 2^120]  (n=1,000,000)
+    DS  max  734507.94   p99.9 268999.91   median   0.439   at a=7.5620431934539789e-37
+    f64 max       1.00   p99.9      0.96   median   0.347   at a=1.2679943986858784e+30
+  x near f32 max, [2^120, 2^127]  (n=50,000)
+    DS  max       5.30   p99.9      3.62   median   0.395   at a=1.0660697914167144e+37
+    f64 max       1.00   p99.9      0.96   median   0.356   at a=1.3357670181233706e+36
+  x near Veltkamp limit, [2^110, 2^120]  (n=50,000)
+    DS  max       4.69   p99.9      3.50   median   0.389   at a=2.569386874584581e+34
+    f64 max       0.99   p99.9      0.96   median   0.345   at a=1.304831350700649e+33
+
+[exp]
+  random, x in [-87, 88]  (n=1,000,000)
+    DS  max 23812036.97   p99.9 12355291.59   median   6.479   at a=-86.995286297535699
+    f64 max       1.23   p99.9      1.05   median   0.347   at a=-3.8954520968647017
+  large x, [80, 88.7]  (n=50,000)
+    DS  max      67.13   p99.9     65.07   median  16.305   at a=87.580249510643171
+    f64 max       1.21   p99.9      1.05   median   0.345   at a=84.178132498607283
+  small results, x in [-87.3, -60]  (n=50,000)
+    DS  max 31487021.16   p99.9 25969756.25   median  49.941   at a=-87.278922478110758
+    f64 max       1.18   p99.9      1.05   median   0.345   at a=-66.977960812297397
+  tiny |x|, [2^-40, 2^-10]  (n=50,000)
+    DS  max       1.98   p99.9      1.81   median   0.032   at a=5.1334455855941963e-05
+    f64 max       1.00   p99.9      1.00   median   0.319   at a=9.9579168726635044e-08
+
+[log]
+  random, x in [2^-120, 2^120]  (n=1,000,000)
+    DS  max     399.82   p99.9      4.19   median   0.351   at a=1.0053965079758278
+    f64 max       1.00   p99.9      0.96   median   0.352   at a=1.261352425569876e-14
+  near 1, x = 1 + t, |t| in [2^-40, 2^-1]  (n=50,000)
+    DS  max    1408.07   p99.9    591.52   median   6.000   at a=1.0021026882911563
+    f64 max       0.99   p99.9      0.96   median   0.349   at a=1.0000611540287729
+  near f32 limits, [2^-126, 2^-120] and [2^120, 2^127]  (n=50,000)
+    DS  max       2.98   p99.9      2.86   median   0.364   at a=1.4988670928899004e-38
+    f64 max       0.77   p99.9      0.76   median   0.378   at a=1.3967763504987555e+36
+
+Notes:
+  A relative error of k units of 2^-49 means |hi + lo - exact| / |exact| = k * 2^-49 (~k * 1.8e-15).
+  Inputs are exact DS pairs and exact f64 values, so input splitting contributes no error.
+RESULT {"add | random, exponents in [-30, 30] | ds": 3.265740177496387, "add | random, exponents in [-30, 30] | f64": 0.9999552900895481, "add | cancellation b ~ -a (rel. diff 2^-10..2^-40) | ds": 0.0, "add | cancellation b ~ -a (rel. diff 2^-10..2^-40) | f64": 0.0, "mul | random, exponents in [-60, 60] | ds": 1072290.7581544877, "mul | random, exponents in [-60, 60] | f64": 0.9997316744597483, "mul | operand near Veltkamp limit, |a| in [2^110, 2^120] | ds": 2.9398022075142562, "mul | operand near Veltkamp limit, |a| in [2^110, 2^120] | f64": 0.9956832177789495, "div | random, exponents in [-60, 60] | ds": 414881.5070875876, "div | random, exponents in [-60, 60] | f64": 0.9989750791751761, "div | divisor near Veltkamp limit, |b| in [2^110, 2^120] | ds": 12.335738416424947, "div | divisor near Veltkamp limit, |b| in [2^110, 2^120] | f64": 0.9961661445127447, "div | dividend large, |a| in [2^110, 2^120] | ds": 13.82502972679946, "div | dividend large, |a| in [2^110, 2^120] | f64": 0.9894439998783314, "sqrt | random, x in [2^-120, 2^120] | ds": 734507.9404204731, "sqrt | random, x in [2^-120, 2^120] | f64": 0.9993921174913059, "sqrt | x near f32 max, [2^120, 2^127] | ds": 5.295583839854699, "sqrt | x near f32 max, [2^120, 2^127] | f64": 0.9958684087151651, "sqrt | x near Veltkamp limit, [2^110, 2^120] | ds": 4.688016544356906, "sqrt | x near Veltkamp limit, [2^110, 2^120] | f64": 0.9924270254643713, "exp | random, x in [-87, 88] | ds": 23812036.966247886, "exp | random, x in [-87, 88] | f64": 1.227807521254342, "exp | large x, [80, 88.7] | ds": 67.13454015672829, "exp | large x, [80, 88.7] | f64": 1.2052532486460943, "exp | small results, x in [-87.3, -60] | ds": 31487021.155503683, "exp | small results, x in [-87.3, -60] | f64": 1.1764946217648016, "exp | tiny |x|, [2^-40, 2^-10] | ds": 1.9811880197793548, "exp | tiny |x|, [2^-40, 2^-10] | f64": 0.999981008927533, "log | random, x in [2^-120, 2^120] | ds": 399.82256134524357, "log | random, x in [2^-120, 2^120] | f64": 0.9988807254049454, "log | near 1, x = 1 + t, |t| in [2^-40, 2^-1] | ds": 1408.0738710116175, "log | near 1, x = 1 + t, |t| in [2^-40, 2^-1] | f64": 0.9928819542034937, "log | near f32 limits, [2^-126, 2^-120] and [2^120, 2^127] | ds": 2.9847145238924724, "log | near f32 limits, [2^-126, 2^-120] and [2^120, 2^127] | f64": 0.7685433028375449}
+[exactref] OK: per-op vs 50-digit reference (diag_ds_ops_mp.py)
+
+######## [13:18:37 UTC] Black-Scholes by stage vs 50-digit reference, 1K and 64K (diag_bs_floor.py)
+========================================================================================================
+  Black-Scholes DS accuracy by stage, vs a 50-digit decimal reference
+  DS errors in units of 2^-49 (raw pairs, DS_RETURN_PAIRS=1); f64 in units of 2^-53
+========================================================================================================
+
+  n = 1,024
+
+  A. Literal constants on the GPU (x * c, x = 1), DS pair vs the exact DS split of c:
+     INV_SQRT_2PI  c = 0.3989422804014327     got (0.398942292, -1.13351701e-08)  expected (0.398942292, -1.13351701e-08)  OK
+     half          c = 0.5                    got (0.5, 0)  expected (0.5, 0)  OK
+     k0            c = 0.23164190000000001    got (0.231641904, -3.51963036e-09)  expected (0.231641904, -3.51963036e-09)  OK
+     a1            c = 0.31938153000000002    got (0.319381535, -5.05325293e-09)  expected (0.319381535, -5.05325293e-09)  OK
+     a2            c = -0.356563782           got (-0.356563777, -5.26850874e-09)  expected (-0.356563777, -5.26850874e-09)  OK
+     a3            c = 1.781477937            got (1.78147793, 8.83837892e-09)  expected (1.78147793, 8.83837892e-09)  OK
+     a4            c = -1.8212559779999999    got (-1.82125592, -5.56824951e-08)  expected (-1.82125592, -5.56824951e-08)  OK
+     a5            c = 1.3302744289999999     got (1.33027446, -3.36998909e-08)  expected (1.33027446, -3.36998909e-08)  OK
+
+  C. Max (and 99.9th pct) relative error per stage over 1,024 options (price row: 868 priced > 1e-3)
+     stage                      DS literal      DS consts-as-args            f64 (2^-53)
+     sqrt_time               4.4 (    4.2)          4.4 (    4.2)          1.0 (    0.9)
+     log_term             4833.0 ( 2026.4)       4833.0 ( 2026.4)        236.8 (  229.9)
+     d1                   7066.6 ( 1232.6)       7066.6 ( 1232.6)       1082.9 (  143.0)
+     d2                   5893.8 ( 2521.8)       5893.8 ( 2521.8)       2074.5 ( 1231.6)
+     nprime_d1      562949953421312.0 (562949953421312.0) 562949953421312.0 (562949953421312.0) 9007199254740992.0 (9007199254740992.0)
+     k_d1                   18.6 (   15.0)         18.6 (   15.0)          3.7 (    2.9)
+     N_d1                   29.3 (   22.0)         29.3 (   22.0)          5.5 (    3.9)
+     N_d2                   22.7 (   20.7)         22.7 (   20.7)          4.3 (    3.8)
+     exp_rt                  4.4 (    3.9)          4.4 (    3.9)          0.7 (    0.6)
+     future_value            5.3 (    5.1)          5.3 (    5.1)          1.4 (    1.3)
+     price               22039.8 (14568.2)      22039.8 (14568.2)      62169.6 (58329.6)
+
+     Worst DS price: option 970, error 22039.8 x 2^-49, cancellation factor 52.3, error/(factor * 2^-49) = 421.47
+     error/(factor * 2^-49) over priced options: max 532.88, median 1.172
+
+  n = 65,536
+
+  A. Literal constants on the GPU (x * c, x = 1), DS pair vs the exact DS split of c:
+     INV_SQRT_2PI  c = 0.3989422804014327     got (0.398942292, -1.13351701e-08)  expected (0.398942292, -1.13351701e-08)  OK
+     half          c = 0.5                    got (0.5, 0)  expected (0.5, 0)  OK
+     k0            c = 0.23164190000000001    got (0.231641904, -3.51963036e-09)  expected (0.231641904, -3.51963036e-09)  OK
+     a1            c = 0.31938153000000002    got (0.319381535, -5.05325293e-09)  expected (0.319381535, -5.05325293e-09)  OK
+     a2            c = -0.356563782           got (-0.356563777, -5.26850874e-09)  expected (-0.356563777, -5.26850874e-09)  OK
+     a3            c = 1.781477937            got (1.78147793, 8.83837892e-09)  expected (1.78147793, 8.83837892e-09)  OK
+     a4            c = -1.8212559779999999    got (-1.82125592, -5.56824951e-08)  expected (-1.82125592, -5.56824951e-08)  OK
+     a5            c = 1.3302744289999999     got (1.33027446, -3.36998909e-08)  expected (1.33027446, -3.36998909e-08)  OK
+
+  C. Max (and 99.9th pct) relative error per stage over 65,536 options (price row: 54,902 priced > 1e-3)
+     stage                      DS literal      DS consts-as-args            f64 (2^-53)
+     sqrt_time               5.4 (    3.9)          5.4 (    3.9)          1.0 (    1.0)
+     log_term          1024672.2 ( 1504.9)    1024672.2 ( 1504.9)     508191.5 (  393.4)
+     d1                 152526.2 ( 1475.4)     152526.2 ( 1475.4)      14792.7 (  277.2)
+     d2                  62035.1 ( 1751.6)      62035.1 ( 1751.6)      19355.4 (  359.9)
+     nprime_d1      562949953421312.0 (562949953421312.0) 562949953421312.0 (562949953421312.0) 9007199254740992.0 (9007199254740992.0)
+     k_d1                   52.1 (   17.4)         52.1 (   17.4)          8.7 (    3.2)
+     N_d1                   72.1 (   19.8)         72.1 (   19.8)         10.3 (    3.8)
+     N_d2                   74.7 (   19.9)         74.7 (   19.9)          8.9 (    4.0)
+     exp_rt                  5.5 (    4.4)          5.5 (    4.4)          0.8 (    0.7)
+     future_value            6.9 (    5.2)          6.9 (    5.2)          1.5 (    1.4)
+     price              100041.5 (41392.5)     100041.5 (41392.5)     101614.1 (54382.4)
+
+     Worst DS price: option 48095, error 100041.5 x 2^-49, cancellation factor 208, error/(factor * 2^-49) = 480.54
+     error/(factor * 2^-49) over priced options: max 4714.42, median 1.211
+
+Notes:
+  A: MISMATCH would mean a literal reaches the GPU without its DS low word.
+  B: if 'DS consts-as-args' differs from 'DS literal', literals are the cause.
+  C: each stage's error includes error carried in from earlier stages (e.g. n'(d1)
+     amplifies d1's relative error by ~d1^2). Read DS and f64 together: DS units
+     (2^-49) equal to f64 units (2^-53) means DS is 16x worse, the expected ratio.
+     A stage where DS units jump well above f64 units is where DS loses accuracy;
+     compare with tests/diag_ds_ops_mp.py for that operation's own error.
+  N_d1, N_d2 rows are absolute errors (N in [0, 1]); all other rows are relative.
+RESULT {"n=1024 sqrt_time": ["       4.4 (    4.2)", "       4.4 (    4.2)", "       1.0 (    0.9)"], "n=1024 log_term": ["    4833.0 ( 2026.4)", "    4833.0 ( 2026.4)", "     236.8 (  229.9)"], "n=1024 d1": ["    7066.6 ( 1232.6)", "    7066.6 ( 1232.6)", "    1082.9 (  143.0)"], "n=1024 d2": ["    5893.8 ( 2521.8)", "    5893.8 ( 2521.8)", "    2074.5 ( 1231.6)"], "n=1024 nprime_d1": ["562949953421312.0 (562949953421312.0)", "562949953421312.0 (562949953421312.0)", "9007199254740992.0 (9007199254740992.0)"], "n=1024 k_d1": ["      18.6 (   15.0)", "      18.6 (   15.0)", "       3.7 (    2.9)"], "n=1024 N_d1": ["      29.3 (   22.0)", "      29.3 (   22.0)", "       5.5 (    3.9)"], "n=1024 N_d2": ["      22.7 (   20.7)", "      22.7 (   20.7)", "       4.3 (    3.8)"], "n=1024 exp_rt": ["       4.4 (    3.9)", "       4.4 (    3.9)", "       0.7 (    0.6)"], "n=1024 future_value": ["       5.3 (    5.1)", "       5.3 (    5.1)", "       1.4 (    1.3)"], "n=1024 price": ["   22039.8 (14568.2)", "   22039.8 (14568.2)", "   62169.6 (58329.6)"], "n=65536 sqrt_time": ["       5.4 (    3.9)", "       5.4 (    3.9)", "       1.0 (    1.0)"], "n=65536 log_term": [" 1024672.2 ( 1504.9)", " 1024672.2 ( 1504.9)", "  508191.5 (  393.4)"], "n=65536 d1": ["  152526.2 ( 1475.4)", "  152526.2 ( 1475.4)", "   14792.7 (  277.2)"], "n=65536 d2": ["   62035.1 ( 1751.6)", "   62035.1 ( 1751.6)", "   19355.4 (  359.9)"], "n=65536 nprime_d1": ["562949953421312.0 (562949953421312.0)", "562949953421312.0 (562949953421312.0)", "9007199254740992.0 (9007199254740992.0)"], "n=65536 k_d1": ["      52.1 (   17.4)", "      52.1 (   17.4)", "       8.7 (    3.2)"], "n=65536 N_d1": ["      72.1 (   19.8)", "      72.1 (   19.8)", "      10.3 (    3.8)"], "n=65536 N_d2": ["      74.7 (   19.9)", "      74.7 (   19.9)", "       8.9 (    4.0)"], "n=65536 exp_rt": ["       5.5 (    4.4)", "       5.5 (    4.4)", "       0.8 (    0.7)"], "n=65536 future_value": ["       6.9 (    5.2)", "       6.9 (    5.2)", "       1.5 (    1.4)"], "n=65536 price": ["  100041.5 (41392.5)", "  100041.5 (41392.5)", "  101614.1 (54382.4)"]}
+[exactref] OK: Black-Scholes by stage vs 50-digit reference, 1K and 64K (diag_bs_floor.py)
+
+######## [13:19:21 UTC] Black-Scholes by stage vs 50-digit reference, 1M (diag_bs_floor.py)
+========================================================================================================
+  Black-Scholes DS accuracy by stage, vs a 50-digit decimal reference
+  DS errors in units of 2^-49 (raw pairs, DS_RETURN_PAIRS=1); f64 in units of 2^-53
+========================================================================================================
+
+  n = 1,048,576
+
+  A. Literal constants on the GPU (x * c, x = 1), DS pair vs the exact DS split of c:
+     INV_SQRT_2PI  c = 0.3989422804014327     got (0.398942292, -1.13351701e-08)  expected (0.398942292, -1.13351701e-08)  OK
+     half          c = 0.5                    got (0.5, 0)  expected (0.5, 0)  OK
+     k0            c = 0.23164190000000001    got (0.231641904, -3.51963036e-09)  expected (0.231641904, -3.51963036e-09)  OK
+     a1            c = 0.31938153000000002    got (0.319381535, -5.05325293e-09)  expected (0.319381535, -5.05325293e-09)  OK
+     a2            c = -0.356563782           got (-0.356563777, -5.26850874e-09)  expected (-0.356563777, -5.26850874e-09)  OK
+     a3            c = 1.781477937            got (1.78147793, 8.83837892e-09)  expected (1.78147793, 8.83837892e-09)  OK
+     a4            c = -1.8212559779999999    got (-1.82125592, -5.56824951e-08)  expected (-1.82125592, -5.56824951e-08)  OK
+     a5            c = 1.3302744289999999     got (1.33027446, -3.36998909e-08)  expected (1.33027446, -3.36998909e-08)  OK
+
+  C. Max (and 99.9th pct) relative error per stage over 1,048,576 options (price row: 877,451 priced > 1e-3)
+     stage                      DS literal      DS consts-as-args            f64 (2^-53)
+     sqrt_time               6.4 (    3.9)          6.4 (    3.9)          1.0 (    1.0)
+     log_term          1099595.1 ( 1449.0)    1099595.1 ( 1449.0)     222788.0 (  421.1)
+     d1                 505599.2 ( 1333.0)     505599.2 ( 1333.0)      61195.0 (  298.7)
+     d2                5312851.6 ( 1729.5)    5312851.6 ( 1729.5)    1311285.4 (  478.7)
+     nprime_d1      562949953421312.0 (562949953421312.0) 562949953421312.0 (562949953421312.0) 9007199254740992.0 (9007199254740992.0)
+     k_d1                   88.2 (   16.2)         88.2 (   16.2)          9.6 (    3.2)
+     N_d1                  108.6 (   19.4)        108.6 (   19.4)         16.3 (    3.8)
+     N_d2                  110.7 (   19.7)        110.7 (   19.7)         18.9 (    4.0)
+     exp_rt                  6.5 (    4.4)          6.5 (    4.4)          0.8 (    0.7)
+     future_value            8.3 (    5.0)          8.3 (    5.0)          1.7 (    1.4)
+     price              132849.9 (39197.8)     132849.9 (39197.8)     150561.8 (51819.3)
+
+     Worst DS price: option 459861, error 132849.9 x 2^-49, cancellation factor 99.9, error/(factor * 2^-49) = 1329.23
+     error/(factor * 2^-49) over priced options: max 6238.34, median 1.208
+
+Notes:
+  A: MISMATCH would mean a literal reaches the GPU without its DS low word.
+  B: if 'DS consts-as-args' differs from 'DS literal', literals are the cause.
+  C: each stage's error includes error carried in from earlier stages (e.g. n'(d1)
+     amplifies d1's relative error by ~d1^2). Read DS and f64 together: DS units
+     (2^-49) equal to f64 units (2^-53) means DS is 16x worse, the expected ratio.
+     A stage where DS units jump well above f64 units is where DS loses accuracy;
+     compare with tests/diag_ds_ops_mp.py for that operation's own error.
+  N_d1, N_d2 rows are absolute errors (N in [0, 1]); all other rows are relative.
+RESULT {"n=1048576 sqrt_time": ["       6.4 (    3.9)", "       6.4 (    3.9)", "       1.0 (    1.0)"], "n=1048576 log_term": [" 1099595.1 ( 1449.0)", " 1099595.1 ( 1449.0)", "  222788.0 (  421.1)"], "n=1048576 d1": ["  505599.2 ( 1333.0)", "  505599.2 ( 1333.0)", "   61195.0 (  298.7)"], "n=1048576 d2": [" 5312851.6 ( 1729.5)", " 5312851.6 ( 1729.5)", " 1311285.4 (  478.7)"], "n=1048576 nprime_d1": ["562949953421312.0 (562949953421312.0)", "562949953421312.0 (562949953421312.0)", "9007199254740992.0 (9007199254740992.0)"], "n=1048576 k_d1": ["      88.2 (   16.2)", "      88.2 (   16.2)", "       9.6 (    3.2)"], "n=1048576 N_d1": ["     108.6 (   19.4)", "     108.6 (   19.4)", "      16.3 (    3.8)"], "n=1048576 N_d2": ["     110.7 (   19.7)", "     110.7 (   19.7)", "      18.9 (    4.0)"], "n=1048576 exp_rt": ["       6.5 (    4.4)", "       6.5 (    4.4)", "       0.8 (    0.7)"], "n=1048576 future_value": ["       8.3 (    5.0)", "       8.3 (    5.0)", "       1.7 (    1.4)"], "n=1048576 price": ["  132849.9 (39197.8)", "  132849.9 (39197.8)", "  150561.8 (51819.3)"]}
+[exactref] OK: Black-Scholes by stage vs 50-digit reference, 1M (diag_bs_floor.py)
+
+[exactref] all passed

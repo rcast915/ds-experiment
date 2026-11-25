@@ -39,6 +39,7 @@ step() {
         -DCMAKE_CXX_FLAGS="-fno-rtti" > /dev/null && ninja -C stablehlo_pass/build'
     if [[ ${#FAILED[@]} -eq 0 ]]; then
         step "per-op vs 50-digit reference (diag_ds_ops_mp.py)" python3 -u tests/diag_ds_ops_mp.py
+        step "per-op vs 50-digit reference, binned by result (diag_ds_ops_binned.py)" python3 -u tests/diag_ds_ops_binned.py
         step "Black-Scholes by stage vs 50-digit reference, 1K and 64K (diag_bs_floor.py)" \
             python3 -u tests/diag_bs_floor.py 1024 65536
         step "Black-Scholes by stage vs 50-digit reference, 1M (diag_bs_floor.py)" \

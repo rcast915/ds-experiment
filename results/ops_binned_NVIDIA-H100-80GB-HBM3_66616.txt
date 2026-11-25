@@ -1,0 +1,220 @@
+GPU      : NVIDIA H100 80GB HBM3
+Date     : 2026-11-25T06:54:30-07:00
+Host     : hopper001.utep.edu
+Commit   : pasc27-freeze2-1-gde6efb765723-dirty
+WARNING  : uncommitted changes in: handoff.md tests/run_exact_ref.sh 
+Driver   : 595.71.05
+CUDA     : 13.0 (toolkit in container)
+Python   : 3.12.3
+JAX      : jax 0.12.1, jaxlib 0.12.1
+NumPy    : 2.5.5
+cuBLAS   : 13.10.1.6 (pip wheel used by JAX)
+cuDNN    : 9.28.1.4
+Image    : docker://rcast915/ds-experiment@sha256:c15f74db18d915b4a1f0506269ecfa6bd1ce7c209d7c0fc20f0e9aad158ac7b1, pulled 2026-11-25, sif sha256 c8da1d8dc71642d1...
+
+[ds_setup] Step 1: disable JAX CUDA auto-registration
+  xla_cuda13 already disabled
+  jax_cuda13_plugin already disabled
+[ds_setup] Step 1b: JAX-side lowering companion (jax_plugins.ds_lowering: fmuladd as mul+add)
+  linked /usr/local/lib/python3.12/dist-packages/jax_plugins/ds_lowering -> pjrt_plugin/jax_plugin_ds
+[ds_setup] Step 2: build PJRT plugin
+ninja: Entering directory `pjrt_plugin/build'
+ninja: no work to do.
+[ds_setup] Step 2b: build DS matmul kernel library (cpp/ds_gemm)
+ninja: Entering directory `cpp/ds_gemm/build/ffi'
+ninja: no work to do.
+  OK: cpp/ds_gemm/build/ffi/libds_gemm_ffi.so
+[ds_setup] Step 2c: build emulated DGEMM library (cpp/emu_gemm, cuBLAS FP64 emulation)
+ninja: Entering directory `cpp/emu_gemm/build'
+ninja: no work to do.
+  OK: cpp/emu_gemm/build/libemu_dgemm_ffi.so
+[ds_setup] Step 3: verify
+  OK: [2. 4. 6. 8.]
+
+Ready. Activate DS with:
+  PJRT_NAMES_AND_LIBRARY_PATHS="cuda:/src/ds_experiment/pjrt_plugin/build/libds_pjrt_plugin.so"
+================================================================================================================
+  DS per-op accuracy vs 50-digit reference, binned; 1,000,000 random inputs per op (inputs of diag_ds_ops_mp.py)
+  DS raw (hi, lo) pairs; units: DS 2^-49 (~1.78e-15), f64 2^-53 (~1.11e-16); 'plain' = the max as a number
+================================================================================================================
+
+[add]
+  random, exponents in [-30, 30]  (n=1,000,000)
+    |result| in [1e-20, 1e-10)     n=       47
+      DS  max        0.00  p99.9       0.00  median   0.000   plain max 0.00e+00
+      f64 max        0.00  p99.9       0.00  median   0.000   plain max 0.00e+00
+    |result| in [1e-10, 1e+10)     n=  999,953
+      DS  max        3.27  p99.9       1.99  median   0.132   plain max 5.80e-15
+      f64 max        1.00  p99.9       0.98  median   0.309   plain max 1.11e-16
+  cancellation b ~ -a (rel. diff 2^-10..2^-40)  (n=50,000)
+    |result| in [1e-20, 1e-10)     n=   11,776
+      DS  max        0.00  p99.9       0.00  median   0.000   plain max 0.00e+00
+      f64 max        0.00  p99.9       0.00  median   0.000   plain max 0.00e+00
+    |result| in [1e-10, 1e+10)     n=   38,224
+      DS  max        0.00  p99.9       0.00  median   0.000   plain max 0.00e+00
+      f64 max        0.00  p99.9       0.00  median   0.000   plain max 0.00e+00
+
+[mul]
+  random, exponents in [-60, 60]  (n=1,000,000)
+    |result| in [0, 1e-30)         n=   14,474
+      DS  max  1072290.76  p99.9  507786.55  median  15.045   plain max 1.90e-09
+      f64 max        0.99  p99.9       0.97  median   0.346   plain max 1.10e-16
+    |result| in [1e-30, 1e-26)     n=   24,680
+      DS  max        2.99  p99.9       2.31  median   0.295   plain max 5.31e-15
+      f64 max        0.99  p99.9       0.96  median   0.347   plain max 1.10e-16
+    |result| in [1e-26, 1e-20)     n=   60,245
+      DS  max        2.86  p99.9       2.35  median   0.291   plain max 5.09e-15
+      f64 max        1.00  p99.9       0.96  median   0.347   plain max 1.11e-16
+    |result| in [1e-20, 1e-10)     n=  161,395
+      DS  max        3.18  p99.9       2.38  median   0.290   plain max 5.65e-15
+      f64 max        1.00  p99.9       0.96  median   0.346   plain max 1.11e-16
+    |result| in [1e-10, 1e+10)     n=  477,576
+      DS  max        3.31  p99.9       2.38  median   0.290   plain max 5.87e-15
+      f64 max        1.00  p99.9       0.96  median   0.347   plain max 1.11e-16
+    |result| in [1e+10, 1e+20)     n=  161,806
+      DS  max        3.22  p99.9       2.36  median   0.290   plain max 5.72e-15
+      f64 max        1.00  p99.9       0.96  median   0.347   plain max 1.11e-16
+    |result| in [1e+20, 1e+30)     n=   85,575
+      DS  max        3.01  p99.9       2.33  median   0.290   plain max 5.34e-15
+      f64 max        0.99  p99.9       0.97  median   0.346   plain max 1.10e-16
+    |result| in [1e+30, inf)       n=   14,249
+      DS  max        2.97  p99.9       2.37  median   0.294   plain max 5.27e-15
+      f64 max        0.99  p99.9       0.96  median   0.346   plain max 1.10e-16
+  operand near Veltkamp limit, |a| in [2^110, 2^120]  (n=50,000)
+    |result| in [1e+30, inf)       n=   50,000
+      DS  max        2.94  p99.9       2.31  median   0.289   plain max 5.22e-15
+      f64 max        1.00  p99.9       0.96  median   0.347   plain max 1.11e-16
+
+[div]
+  random, exponents in [-60, 60]  (n=1,000,000)
+    |result| in [0, 1e-30)         n=   14,240
+      DS  max   414881.51  p99.9  267396.01  median   9.928   plain max 7.37e-10
+      f64 max        0.99  p99.9       0.97  median   0.347   plain max 1.10e-16
+    |result| in [1e-30, 1e-26)     n=   24,979
+      DS  max       12.70  p99.9       8.04  median   0.493   plain max 2.26e-14
+      f64 max        0.99  p99.9       0.95  median   0.342   plain max 1.10e-16
+    |result| in [1e-26, 1e-20)     n=   60,205
+      DS  max       12.77  p99.9       8.41  median   0.495   plain max 2.27e-14
+      f64 max        1.00  p99.9       0.96  median   0.347   plain max 1.10e-16
+    |result| in [1e-20, 1e-10)     n=  162,336
+      DS  max       16.65  p99.9       8.53  median   0.492   plain max 2.96e-14
+      f64 max        1.00  p99.9       0.96  median   0.346   plain max 1.11e-16
+    |result| in [1e-10, 1e+10)     n=  475,977
+      DS  max       17.17  p99.9       8.36  median   0.492   plain max 3.05e-14
+      f64 max        1.00  p99.9       0.96  median   0.347   plain max 1.11e-16
+    |result| in [1e+10, 1e+20)     n=  162,588
+      DS  max       15.20  p99.9       8.56  median   0.491   plain max 2.70e-14
+      f64 max        1.00  p99.9       0.96  median   0.346   plain max 1.11e-16
+    |result| in [1e+20, 1e+30)     n=   85,331
+      DS  max       12.92  p99.9       8.21  median   0.493   plain max 2.29e-14
+      f64 max        1.00  p99.9       0.96  median   0.349   plain max 1.11e-16
+    |result| in [1e+30, inf)       n=   14,344
+      DS  max       14.98  p99.9       8.31  median   0.479   plain max 2.66e-14
+      f64 max        0.99  p99.9       0.96  median   0.344   plain max 1.10e-16
+  divisor near Veltkamp limit, |b| in [2^110, 2^120]  (n=50,000)
+    |result| in [1e-10, 1e+10)     n=   50,000
+      DS  max       12.34  p99.9       7.81  median   0.495   plain max 2.19e-14
+      f64 max        1.00  p99.9       0.96  median   0.346   plain max 1.11e-16
+  dividend large, |a| in [2^110, 2^120]  (n=50,000)
+    |result| in [1e+30, inf)       n=   50,000
+      DS  max       13.83  p99.9       8.24  median   0.495   plain max 2.46e-14
+      f64 max        0.99  p99.9       0.96  median   0.346   plain max 1.10e-16
+
+[sqrt]
+  random, x in [2^-120, 2^120]  (n=1,000,000)
+    |result| in [1e-20, 1e-10)     n=  223,846
+      DS  max   734507.94  p99.9  417926.59  median   0.740   plain max 1.30e-09
+      f64 max        1.00  p99.9       0.96  median   0.348   plain max 1.11e-16
+    |result| in [1e-10, 1e+10)     n=  553,719
+      DS  max        5.81  p99.9       3.57  median   0.390   plain max 1.03e-14
+      f64 max        1.00  p99.9       0.96  median   0.347   plain max 1.11e-16
+    |result| in [1e+10, 1e+20)     n=  222,435
+      DS  max        6.26  p99.9       3.58  median   0.392   plain max 1.11e-14
+      f64 max        1.00  p99.9       0.97  median   0.346   plain max 1.11e-16
+  x near f32 max, [2^120, 2^127]  (n=50,000)
+    |result| in [1e+10, 1e+20)     n=   50,000
+      DS  max        5.30  p99.9       3.62  median   0.395   plain max 9.41e-15
+      f64 max        1.00  p99.9       0.96  median   0.356   plain max 1.11e-16
+  x near Veltkamp limit, [2^110, 2^120]  (n=50,000)
+    |result| in [1e+10, 1e+20)     n=   50,000
+      DS  max        4.69  p99.9       3.50  median   0.389   plain max 8.33e-15
+      f64 max        0.99  p99.9       0.96  median   0.345   plain max 1.10e-16
+
+[exp]
+  random, x in [-87, 88]  (n=1,000,000)
+    |result| in [0, 1e-30)         n=  102,559
+      DS  max 23812036.97  p99.9 19569871.17  median 1113.760   plain max 4.23e-08
+      f64 max        1.17  p99.9       1.05  median   0.346   plain max 1.30e-16
+    |result| in [1e-30, 1e-26)     n=   52,667
+      DS  max       67.75  p99.9      64.42  median  11.875   plain max 1.20e-13
+      f64 max        1.17  p99.9       1.05  median   0.345   plain max 1.30e-16
+    |result| in [1e-26, 1e-20)     n=   79,305
+      DS  max       36.17  p99.9      33.51  median   8.148   plain max 6.42e-14
+      f64 max        1.19  p99.9       1.05  median   0.347   plain max 1.32e-16
+    |result| in [1e-20, 1e-10)     n=  131,758
+      DS  max       63.00  p99.9      33.14  median   6.215   plain max 1.12e-13
+      f64 max        1.20  p99.9       1.06  median   0.347   plain max 1.33e-16
+    |result| in [1e-10, 1e+10)     n=  262,488
+      DS  max       21.21  p99.9      17.09  median   1.898   plain max 3.77e-14
+      f64 max        1.23  p99.9       1.05  median   0.347   plain max 1.36e-16
+    |result| in [1e+10, 1e+20)     n=  131,666
+      DS  max       37.74  p99.9      33.11  median   6.173   plain max 6.70e-14
+      f64 max        1.21  p99.9       1.05  median   0.347   plain max 1.34e-16
+    |result| in [1e+20, 1e+30)     n=  131,020
+      DS  max       69.96  p99.9      63.81  median   9.413   plain max 1.24e-13
+      f64 max        1.22  p99.9       1.05  median   0.349   plain max 1.35e-16
+    |result| in [1e+30, inf)       n=  108,537
+      DS  max       68.43  p99.9      65.00  median  16.051   plain max 1.22e-13
+      f64 max        1.18  p99.9       1.05  median   0.346   plain max 1.32e-16
+  large x, [80, 88.7]  (n=50,000)
+    |result| in [1e+30, inf)       n=   50,000
+      DS  max       67.13  p99.9      65.07  median  16.305   plain max 1.19e-13
+      f64 max        1.21  p99.9       1.05  median   0.345   plain max 1.34e-16
+  small results, x in [-87.3, -60]  (n=50,000)
+    |result| in [0, 1e-30)         n=   33,397
+      DS  max 31487021.16  p99.9 27212663.94  median 1437.190   plain max 5.59e-08
+      f64 max        1.17  p99.9       1.05  median   0.346   plain max 1.30e-16
+    |result| in [1e-30, 1e-26)     n=   16,603
+      DS  max       66.01  p99.9      64.56  median  12.069   plain max 1.17e-13
+      f64 max        1.18  p99.9       1.05  median   0.344   plain max 1.31e-16
+  tiny |x|, [2^-40, 2^-10]  (n=50,000)
+    |result| in [1e-10, 1e+10)     n=   50,000
+      DS  max        1.98  p99.9       1.81  median   0.032   plain max 3.52e-15
+      f64 max        1.00  p99.9       1.00  median   0.319   plain max 1.11e-16
+
+[log]
+  random, x in [2^-120, 2^120]  (n=1,000,000)
+    |x - 1| in [1e-06, 1e-03)     n=       13
+      DS  max        7.06  p99.9       7.05  median   3.700   plain max 1.25e-14   abs max 4.10e-18
+      f64 max        0.57  p99.9       0.57  median   0.210   plain max 6.28e-17   abs max 5.16e-20
+    |x - 1| in [1e-03, 6e-02)     n=      795
+      DS  max      399.82  p99.9     364.31  median   6.934   plain max 7.10e-13   abs max 3.91e-15
+      f64 max        0.99  p99.9       0.96  median   0.331   plain max 1.09e-16   abs max 6.16e-18
+    |x - 1| in [6e-02, 5e-01)     n=    5,779
+      DS  max       25.02  p99.9      18.23  median   0.923   plain max 4.44e-14   abs max 4.95e-15
+      f64 max        0.99  p99.9       0.96  median   0.354   plain max 1.10e-16   abs max 5.56e-17
+    |x - 1| in [5e-01, inf)       n=  993,413
+      DS  max        5.23  p99.9       3.13  median   0.349   plain max 9.29e-15   abs max 4.57e-13
+      f64 max        1.00  p99.9       0.96  median   0.352   plain max 1.11e-16   abs max 7.11e-15
+  near 1, x = 1 + t, |t| in [2^-40, 2^-1]  (n=50,000)
+    |x - 1| in [0, 1e-06)         n=   25,621
+      DS  max       11.95  p99.9       9.78  median   6.000   plain max 2.12e-14   abs max 1.51e-20
+      f64 max        0.99  p99.9       0.97  median   0.352   plain max 1.10e-16   abs max 5.29e-23
+    |x - 1| in [1e-06, 1e-03)     n=   12,948
+      DS  max       12.02  p99.9      10.85  median   5.762   plain max 2.13e-14   abs max 1.09e-17
+      f64 max        0.99  p99.9       0.96  median   0.345   plain max 1.10e-16   abs max 5.42e-20
+    |x - 1| in [1e-03, 6e-02)     n=    7,555
+      DS  max     1408.07  p99.9    1118.65  median  18.169   plain max 2.50e-12   abs max 5.32e-15
+      f64 max        0.99  p99.9       0.97  median   0.347   plain max 1.10e-16   abs max 6.73e-18
+    |x - 1| in [6e-02, 5e-01)     n=    3,876
+      DS  max       42.61  p99.9      34.19  median   1.901   plain max 7.57e-14   abs max 6.56e-15
+      f64 max        0.97  p99.9       0.95  median   0.346   plain max 1.08e-16   abs max 5.55e-17
+  near f32 limits, [2^-126, 2^-120] and [2^120, 2^127]  (n=50,000)
+    |x - 1| in [5e-01, inf)       n=   50,000
+      DS  max        2.98  p99.9       2.86  median   0.364   plain max 5.30e-15   abs max 4.62e-13
+      f64 max        0.77  p99.9       0.76  median   0.378   plain max 8.53e-17   abs max 7.11e-15
+
+Notes:
+  Bins are by the exact result (log: by the input's distance from 1). A DS result whose
+  magnitude is below ~2e-31 cannot hold a normal f32 low word, so its error there is the
+  format's range limit, not the operation's.

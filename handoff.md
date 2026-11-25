@@ -127,7 +127,70 @@ result, Ray copies `tests/probe_emu_data.py` and `tests/run_probe_emu.sh` to
 Stravinsky (paste; no scp) and runs
 `DS_JOB_SCRIPT=tests/run_probe_emu.sh setsid nohup bash submit_blackwell.sh > logs/output/probe_emu_stravinsky.out 2>&1 < /dev/null &`.
 
-**Next steps, in order:** (1) when 66611 finishes, send the reviewer the
+**Results so far (25 Nov, H100):**
+
+- **66612 probe (eager column; the default strategy never emulates on the
+  H100):** emulation cost does depend on the data, but less than 3×. Per
+  product vs standard normal, eager: n = 2116 iterates 1.16–1.28×; n = 4096
+  iterates 1.28–1.76× (P_0, P_1, P_3 = 1.76×, P_6 1.35×, P_12/P_24/P²_24
+  1.28×); normal × 10^U(−16, 0) 1.77×, × 10^U(−8, 0) 1.21×. Not just spread:
+  P_0 (99.9% zeros, nonzero spread 0.8 decades) is also 1.76×; zeros → 1e-300
+  changes nothing. Estimate for 50 products at 4096 ≈ 50 × ~4.1 ms ≈ 0.2 s
+  on the H100. If Blackwell scales the same, 8.7 ms × ~1.3–1.8 × 50 ≈
+  0.57–0.78 s, against the 1.35 s measured: data explains part of the gap, not
+  all of it. DS kernel and native show no data dependence.
+- **66615 (submitted):** `tests/run_purif_eager.sh` = `bench_purification.py
+  46 64` with `CUBLAS_EMULATION_STRATEGY=eager` on the H100 →
+  `results/purif_eager_66615.txt`. Compare the whole-loop "emu alone" time
+  with ~50 × the probe's per-product time: a gap there means something in the
+  loop itself (not the data) costs extra.
+- **66611 exact reference:** per-op (units: DS 2^-49 ≈ 1.78e-15, f64 2^-53):
+  add max 3.3 units (5.8e-15), exact under cancellation; mul/div at the large
+  end ≤ 2.9 / 13.8 units; sqrt large end ≤ 5.3; exp tiny |x| 2.0, exp x in
+  [80, 88.7] max 67 units (1.2e-13), median 16; log at f32 limits 3.0, log
+  random p99.9 4.2 units, max 400 at x = 1.005 (near 1); log near 1 max 1408
+  units relative (2.5e-12) at x = 1.0021, i.e. ~5e-15 absolute. **But** mul,
+  div, sqrt and exp have maxima of 1e5–3e7 units (up to 5.6e-8) wherever the
+  exact result is below ~1e-30: the DS low word goes subnormal (known small-end
+  limit). The random sets mix these in, so the paper needs rows binned by
+  result size → **66616 (submitted):** `tests/diag_ds_ops_binned.py` (new;
+  imports `diag_ds_ops_mp.py`, same seed and inputs; bins by |result| decade,
+  log by |x − 1| with absolute error) via `tests/run_ops_binned.sh` →
+  `results/ops_binned_NVIDIA-H100-80GB-HBM3_66616.txt`.
+- **66611 Black-Scholes vs 50-digit reference** (max relative price error,
+  prices > 1e-3): 1K DS 3.9e-11 / f64 6.9e-12; 64K DS 1.8e-10 / f64 1.1e-11;
+  1M DS 2.4e-10 / f64 1.7e-11. Against NumPy f64 (frozen table) f64 looked like
+  2.3e-14 at 1K and 4.6e-13 at 64K: NumPy shares f64's cancellation, so it
+  hid it. Against the exact reference both are limited by the formula's
+  cancellation (price = S N(d1) − K e^{−rT} N(d2)): median error / (cancellation
+  factor × unit) = 1.2 for DS, and DS/f64 ≈ 14–16× at 64K/1M = the unit ratio
+  (16). The `nprime_d1` row (relative error 1.0 for both DS and f64) is the far
+  tail underflowing to 0, same artifact as `cndf(d1)` above.
+
+- **66615 (done) purification, eager emulation, H100:** emu alone 213.6 ms
+  at n = 4096, 46.0 ms at 2116; f64 130.8 / 22.5 ms. 50 products at the
+  probe's per-iterate times (5.18 ms for the first iterates, 3.77 ms
+  converged) + elementwise ≈ 205–212 ms → **on the H100 the loop adds nothing;
+  the per-iterate (data-dependent) product time explains the whole loop.**
+  Against 50 × the normal-matrix time (2.95 ms → 147 ms) the in-loop gap is
+  1.45× on the H100, against 3.1× on the Blackwell (1350 / 436 ms). Mechanism
+  confirmed (data-dependent slicing); the Blackwell size of it still needs the
+  probe on Stravinsky (vLLM was holding 81 GB / 100% at 13:20 UTC).
+- **66616 (done) binned per-op** (`results/ops_binned_NVIDIA-H100-80GB-HBM3_66616.txt`).
+  Where every value stays ≥ 1e-30, max relative error: add 5.8e-15 (3.3
+  units; exact under cancellation), mul 5.9e-15 (3.3), div 3.1e-14 (17.2),
+  sqrt 1.1e-14 (6.3), exp 1.2e-13 at the range ends (70 units; |result| in
+  [1e-10, 1e10] 3.8e-14; tiny |x| 3.5e-15), log 9.3e-15 for |x − 1| ≥ 0.5.
+  log near 1: absolute error ≤ 6.6e-15 everywhere (f64 5.6e-17); relative
+  worst 2.5e-12 in the |x − 1| in [1e-3, 0.06) bin, ~2e-14 closer to 1. f64
+  ≤ 1.0 unit everywhere (exp, log ≤ 1.23). **Below 1e-30** (result, or for
+  sqrt the input): mul 1.9e-9, div 7.4e-10, sqrt 1.3e-9, exp 5.6e-8 (x < −69)
+  — the low word goes subnormal; the paper needs this as the format's small-end
+  range limit (~2e-31), with these numbers.
+
+**Next steps, in order:** (0) DONE 25 Nov: reviewer write-up of 66611/66615/66616
+sent in Ray's voice (see chat); then (1) Blackwell emulation probe (Ray, when
+vLLM leaves); (1b) when 66611 finishes, send the reviewer the
 per-op rows, exp bins, log away from 1, and BS vs the 50-digit reference
 (1K/64K/1M); (2) when 66612 finishes, report whether iterates are ~3× slower
 than normal matrices under eager emulation, and get the Blackwell run; (3)
