@@ -1,0 +1,177 @@
+frozen   : YES, tag pasc27-freeze2 (5e1a866), clean tree
+sections : bs gauss emu fma
+GPU      : NVIDIA RTX PRO 6000 Blackwell Server Edition
+Date     : 2026-11-24T20:49:05+00:00
+Host     : stravinsky
+Commit   : pasc27-freeze2
+Driver   : 610.43.02
+CUDA     : 13.0 (toolkit in container)
+Python   : 3.12.3
+JAX      : jax 0.12.1, jaxlib 0.12.1
+NumPy    : 2.5.5
+cuBLAS   : 13.10.1.6 (pip wheel used by JAX)
+cuDNN    : 9.28.1.4
+Image    : docker://rcast915/ds-experiment@sha256:c15f74db18d915b4a1f0506269ecfa6bd1ce7c209d7c0fc20f0e9aad158ac7b1, pulled 2026-11-24, sif sha256 badabd3cf39f054e...
+
+
+######## [20:49:08 UTC] setup: ds_setup.sh
+[frozen] OK: setup: ds_setup.sh
+
+######## [20:49:15 UTC] build: mlir-ds-opt
+[frozen] OK: build: mlir-ds-opt
+
+######## [20:49:17 UTC] Black-Scholes f64 / DS / f32 (bench_blackscholes.py)
+================================================================================================
+  Black-Scholes (PARSEC kernel) — native f64 vs DS-f32 vs native f32
+  warmup=5, reps=30, median reported
+================================================================================================
+
+         Batch    f64 (ms)     DS (ms)    f32 (ms)    f64/DS   f64 relerr    DS relerr   f32 relerr
+  ----------------------------------------------------------------------------------------------
+         1,024       0.741       0.539       0.657     1.37×     2.27e-14     3.22e-11     1.17e-03
+        65,536       0.766       0.469       0.847     1.63×     4.61e-13     1.85e-10     7.81e-03
+     1,048,576       1.166       0.516       0.818     2.26×     1.05e-11     2.34e-10     7.85e-03
+    16,777,216       4.866       3.046       1.311     1.60×     1.24e-11     2.58e-10     9.76e-03
+
+Notes:
+  f64/DS > 1 means DS-f32 is faster than native f64.
+  relerr = max relative error of the returned prices against a NumPy
+    f64 evaluation of the same kernel, over prices above 1e-3.
+  A NaN count in place of an error means that run produced NaNs.
+[frozen] OK: Black-Scholes f64 / DS / f32 (bench_blackscholes.py)
+
+######## [20:51:00 UTC] Black-Scholes rotated timing + bytes/option (bench_variants.py, default build)
+Variants:
+  default          DS_SPLIT=mask
+
+Optimized HLO, Black-Scholes 16M (one compile per variant):
+  variant          kernels  B/option  DS rel err
+  default                3     180.0    2.58e-10
+
+Timing: warmup=5, reps=30 per measurement, 5 rounds, variant order rotated each round (ms)
+  round       batch        default        f64
+      1  16,777,216          3.050      4.840
+      1  67,108,864          9.441     16.009
+      2  16,777,216          3.090      4.897
+      2  67,108,864          9.422     15.934
+      3  16,777,216          3.082      4.869
+      3  67,108,864          9.401     15.949
+      4  16,777,216          3.070      4.640
+      4  67,108,864          9.370     15.811
+      5  16,777,216          3.093      4.854
+      5  67,108,864          9.379     16.083
+
+Summary: median over rounds [min, max] ms; ratio is to 'default'; f64/DS is the speedup over native f64
+  batch 16,777,216   (f64 4.854 ms [4.640, 4.897])
+    default             3.082 [3.050, 3.093]   x1.000 vs default   f64/DS 1.58x   180 B/option
+  batch 67,108,864   (f64 15.949 ms [15.811, 16.083])
+    default             9.401 [9.370, 9.441]   x1.000 vs default   f64/DS 1.70x   180 B/option
+[frozen] OK: Black-Scholes rotated timing + bytes/option (bench_variants.py, default build)
+
+######## [21:00:36 UTC] Gaussian kernel: accuracy + paper pair (bench_gauss.py)
+Gaussian kernel: x, y n x 16 in clusters of 64, w n x n/4; gamma = 1/(2 d sigma^2); DS configs run with DS_STRICT=1
+
+[accuracy] n = 2048; close = same-cluster pairs (64x64 per cluster, 32 clusters); reference from direct differences in f64
+  config                      sigma    d2<0  d2 err med  d2 err max  K err med  K err max   out err
+  native f64                  1e-02   0.00%    9.06e-13    2.98e-11   8.68e-13   9.54e-12  1.50e-12
+  native f32                  1e-02  18.96%    7.54e-01    2.23e+01   6.15e-01   1.21e+01  8.32e-01
+  DS auto (default rule)      1e-02   0.00%    2.64e-11    1.56e-09   2.53e-11   4.80e-10  4.84e-11
+  DS, DS kernel only          1e-02   0.00%    2.64e-11    1.56e-09   2.53e-11   4.80e-10  4.84e-11
+  DS, emulation forced        1e-02   0.00%    1.36e-11    5.22e-10   1.29e-11   1.63e-10  2.34e-11
+  emulation alone, auto       1e-02   0.00%    9.06e-13    2.98e-11   8.68e-13   9.54e-12  1.50e-12
+  emulation alone, forced     1e-02   0.00%    6.72e-13    1.38e-11   6.46e-13   5.78e-12  1.08e-12
+
+  native f64                  1e-03   0.00%    9.59e-11    1.72e-09   9.34e-11   7.84e-10  1.46e-10
+  native f32                  1e-03  50.42%    7.61e+01    2.69e+03   1.00e+00   2.19e+01  1.29e+00
+  DS auto (default rule)      1e-03   0.00%    2.72e-09    6.05e-08   2.64e-09   4.19e-08  4.49e-09
+  DS, DS kernel only          1e-03   0.00%    2.72e-09    6.05e-08   2.64e-09   4.19e-08  4.49e-09
+  DS, emulation forced        1e-03   0.00%    1.42e-09    4.18e-08   1.38e-09   1.25e-08  2.23e-09
+  emulation alone, auto       1e-03   0.00%    9.59e-11    1.72e-09   9.34e-11   7.84e-10  1.46e-10
+  emulation alone, forced     1e-03   0.00%    7.37e-11    1.72e-09   7.19e-11   5.71e-10  1.13e-10
+
+  native f64                  1e-04   0.00%    9.39e-09    2.34e-07   8.90e-09   9.41e-08  1.51e-08
+  native f32                  1e-04  39.98%    9.80e+03    2.66e+05   1.00e+00   1.84e+01  1.22e+00
+  DS auto (default rule)      1e-04   0.00%    2.76e-07    1.05e-05   2.61e-07   4.75e-06  4.92e-07
+  DS, DS kernel only          1e-04   0.00%    2.76e-07    1.05e-05   2.61e-07   4.75e-06  4.92e-07
+  DS, emulation forced        1e-04   0.00%    1.37e-07    3.98e-06   1.30e-07   1.53e-06  2.33e-07
+  emulation alone, auto       1e-04   0.00%    9.39e-09    2.34e-07   8.90e-09   9.41e-08  1.51e-08
+  emulation alone, forced     1e-04   0.00%    6.98e-09    1.85e-07   6.60e-09   5.95e-08  1.11e-08
+
+[time] whole workload, median ms (the input pass and output recombine included); pieces for native f64 only
+  n = 16384, m = 64: (MNK)^(1/3) Gram 1625 -> DS kernel, final 2580 -> DS kernel under auto
+  n = 16384, m = 4096: (MNK)^(1/3) Gram 1625 -> DS kernel, final 10321 -> emu under auto
+
+  n = 16384, m = 64
+    native f64                     37.472 ms  1.00x vs f64   [Gram 6.188, elementwise 10.355 (28% of whole), final 21.078; 1 - matmuls/whole = 27%]
+    native f32                      3.920 ms  9.56x vs f64   [Gram 1.820, elementwise 2.540 (65% of whole), final 1.835; 1 - matmuls/whole = 7%]
+    DS auto (default rule)         18.278 ms  2.05x vs f64
+    DS, DS kernel only             18.282 ms  2.05x vs f64
+    DS, emulation forced           53.444 ms  0.70x vs f64
+    emulation alone, auto          37.615 ms  1.00x vs f64
+    emulation alone, forced        56.066 ms  0.67x vs f64
+
+  n = 16384, m = 4096
+    native f64                   1463.409 ms  1.00x vs f64   [Gram 6.099, elementwise 10.382 (1% of whole), final 1260.458; 1 - matmuls/whole = 13%]
+    native f32                     14.484 ms  101.04x vs f64   [Gram 1.841, elementwise 2.555 (18% of whole), final 10.710; 1 - matmuls/whole = 13%]
+    DS auto (default rule)         85.781 ms  17.06x vs f64
+    DS, DS kernel only            315.829 ms  4.63x vs f64
+    DS, emulation forced           96.899 ms  15.10x vs f64
+    emulation alone, auto          91.793 ms  15.94x vs f64
+    emulation alone, forced       101.041 ms  14.48x vs f64
+
+[frozen] OK: Gaussian kernel: accuracy + paper pair (bench_gauss.py)
+
+######## [21:14:19 UTC] matmul backend sweep (bench_matmul_backends.py)
+f64 A @ B through JAX; median of 20 calls after 5 warm-up; err = relative Frobenius vs NumPy f64; mem = device memory in use after one call minus before
+       n                      native                  xla-cublas                          ds                         emu                   emu-eager                      cublas   best
+                    ms     err   mem            ms     err   mem            ms     err   mem            ms     err   mem            ms     err   mem            ms     err   mem
+     512     0.911 ms 7.2e-16     68MB     1.296 ms 7.2e-16     68MB     0.649 ms 2.7e-14      0MB     1.265 ms 7.2e-16     68MB     1.049 ms 5.4e-16    164MB     1.315 ms 7.2e-16     68MB   ds   xla-cublas/native 0.70x  ds/native 1.40x  emu/native 0.72x  emu-eager/native 0.87x  cublas/native 0.69x
+    1024     2.271 ms 1.1e-15     68MB     2.586 ms 6.7e-16     68MB     1.488 ms 3.8e-14      0MB     1.530 ms 6.3e-16    164MB     1.489 ms 6.3e-16    164MB     2.630 ms 7.5e-16     68MB   ds   xla-cublas/native 0.88x  ds/native 1.53x  emu/native 1.48x  emu-eager/native 1.53x  cublas/native 0.86x
+    1536     5.154 ms 1.4e-15     68MB     6.645 ms 1.4e-15     68MB     2.270 ms 4.7e-14      0MB     1.986 ms 6.6e-16    260MB     1.986 ms 6.6e-16    260MB     6.566 ms 8.8e-16     68MB   emu-eager   xla-cublas/native 0.78x  ds/native 2.27x  emu/native 2.59x  emu-eager/native 2.59x  cublas/native 0.79x
+    2048    11.131 ms 1.6e-15     68MB    12.632 ms 1.1e-15     68MB     3.971 ms 5.4e-14      0MB     2.617 ms 6.4e-16    388MB     2.624 ms 6.4e-16    388MB    12.712 ms 1.1e-15     68MB   emu   xla-cublas/native 0.88x  ds/native 2.80x  emu/native 4.25x  emu-eager/native 4.24x  cublas/native 0.88x
+    3072    34.556 ms 1.9e-15     68MB    41.196 ms 1.9e-15     68MB    10.110 ms 6.6e-14      0MB     4.932 ms 6.7e-16    772MB     5.012 ms 6.7e-16    772MB    41.196 ms 1.9e-15     68MB   emu   xla-cublas/native 0.84x  ds/native 3.42x  emu/native 7.01x  emu-eager/native 6.89x  cublas/native 0.84x
+    4096    80.376 ms 2.2e-15     68MB    91.769 ms 2.2e-15     68MB    20.940 ms 7.7e-14      0MB     8.665 ms 6.6e-16   1316MB     8.740 ms 6.6e-16   1316MB    91.876 ms 2.2e-15     68MB   emu   xla-cublas/native 0.88x  ds/native 3.84x  emu/native 9.28x  emu-eager/native 9.20x  cublas/native 0.87x
+    8192   630.795 ms 3.1e-15     68MB   723.507 ms 3.1e-15     68MB   162.592 ms 1.1e-13      0MB    41.175 ms 6.7e-16   5092MB    41.815 ms 6.7e-16   5092MB   727.512 ms 3.1e-15     68MB   emu   xla-cublas/native 0.87x  ds/native 3.88x  emu/native 15.32x  emu-eager/native 15.09x  cublas/native 0.87x
+[frozen] OK: matmul backend sweep (bench_matmul_backends.py)
+
+######## [21:29:29 UTC] op counts (count_ds_ops.py)
+Per primitive: marginal StableHLO ops for one DS op on DS operands [of which bitcasts, free] / with the FMA stand-in
+  config                                      add              mul              div             sqrt              exp              log
+  old (veltkamp, no renorm)          20 [0] /   20     31 [0] /   14     29 [0] /   12     41 [0] /   24    267 [3] /  199    355 [7] /  253
+  default (mask, mul renorm)         23 [0] /   23     34 [4] /   17     29 [4] /   12     41 [4] /   24    267 [19] /  199    355 [31] /  253
+  default + add renorm               23 [0] /   23     34 [4] /   17     29 [4] /   12     41 [4] /   24    267 [19] /  199    355 [31] /  253
+
+Black-Scholes kernel (bench_fma_bound.count_ops): native / DS / DS+FMA*
+  old (veltkamp, no renorm)      {'native': 117, 'DS': 3094, 'DS+FMA*': 2057}
+  default (mask, mul renorm)     {'native': 117, 'DS': 3271, 'DS+FMA*': 2234}
+  default + add renorm           {'native': 117, 'DS': 3271, 'DS+FMA*': 2234}
+[frozen] OK: op counts (count_ds_ops.py)
+
+######## [21:30:04 UTC] FMA-cost stand-in (bench_fma_bound.py)
+============================================================================================
+  FMA upper bound — Black-Scholes, native f64 vs DS vs DS with FMA-cost products
+  warmup=5, reps=50, 3 independent runs per cell; median of run medians
+  DS+FMA* = DS_FAKE_FMA_TIMING=1: timing only, its results are deliberately wrong
+============================================================================================
+
+  StableHLO ops in the kernel:
+    native 117   ->   DS 3271   ->   DS+FMA* 2234
+
+         Batch      f64 ms       DS ms  DS+FMA* ms      f32 ms     f64/DS  f64/DS+FMA*  DS/DS+FMA*
+  ------------------------------------------------------------------------------------------
+     1,048,576       1.190       0.842       0.695       0.718      1.41x        1.71x       1.21x
+                spread: f64 ±3%  DS ±10%  DS+FMA* ±32%  f32 ±5%
+    16,777,216       4.851       2.987       2.987       1.287      1.62x        1.62x       1.00x
+                spread: f64 ±4%  DS ±6%  DS+FMA* ±4%  f32 ±22%
+    67,108,864      16.074       9.356       9.416       2.290      1.72x        1.71x       0.99x
+                spread: f64 ±0%  DS ±3%  DS+FMA* ±1%  f32 ±1%
+
+Notes:
+  f64/X > 1 means X is faster than native f64.
+  DS/DS+FMA* is the speedup a real FMA could give DS at most.
+  Spread: each time is the median of several independent runs; the ±% below is (max-min)/median.
+  If f64/DS+FMA* is below 1, an FMA in XLA cannot make DS beat native f64 here.
+[frozen] OK: FMA-cost stand-in (bench_fma_bound.py)
+
+[frozen] all passed (bs gauss emu fma)
+racast915@stravinsky:~/ds-experiment/results$ 

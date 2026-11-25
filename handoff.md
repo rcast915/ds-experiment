@@ -1,13 +1,13 @@
 # DS Arithmetic Compiler Pass — Handoff
 
-Current state for the next agent, as of 2026-11-22. Every measurement and
+Current state for the next agent, as of 2026-11-25. Every measurement and
 decision before that date, with run labels and job numbers, is in
 `handoff_history.md` (sections 1–20, referred to below as H§n). Read the
 source for implementation details; this file holds what the code doesn't say.
 
 ---
 
-## 0. Where we left off (2026-11-23, ~00:40 UTC)
+## 0. Where we left off (2026-11-25)
 
 **The frozen build is tag `pasc27-freeze2`** (record: `FREEZE.md`). The first
 tag `pasc27-freeze` (`d3453d3`) is superseded: its H100 control run (job
@@ -33,17 +33,118 @@ Everything except the purification "DS native"/"DS auto" rows and the
 `auto`-dependent Gaussian/matmul rows is unaffected by the fixes, but the
 paper should use the `pasc27-freeze2` run.
 
-### 0.0 Waiting for
+### 0.0 Frozen runs: done and waiting for
+
+**Done (all `pasc27-freeze2`, clean tree, all sections passed):**
+
+| run | results file (`results/`) | notes |
+|---|---|---|
+| H100 control, all sections | `frozen_NVIDIA-H100-80GB-HBM3_65170.txt` | punakha job 65170. **Not yet written into §5** (frozen H100 tables) |
+| Blackwell job 1: gate + purif | `frozen_…Blackwell-Server-Edition_stravinsky-1124-1854.txt` | 24 Nov 18:54 UTC; gate passed |
+| Blackwell job 2: accuracy bs gauss emu fma | `frozen_…_stravinsky-1124-1946.txt` | 24 Nov 19:46 UTC; **the run the paper quotes**. Other allocations on the GPU during the matmul sweep (memory column shows −4375 / 1707 / 2291 MB at 512/1024/3072) |
+| Blackwell repeat: bs gauss emu fma | `frozen_…_stravinsky-1124-2049.txt` (+ `_gpulog.csv`/`_gpuprocs.csv` on Stravinsky only) | 24 Nov 20:49 UTC; another user's Xyce (8 ranks) on the GPU 21:01–21:03, during the Gaussian section |
+
+The two job-2 runs agree within 1–4% on every timing and exactly on every
+accuracy number, so the overlaps did not move the results. Decision (Ray,
+25 Nov): **no more Blackwell reruns waiting for an idle GPU** — Stravinsky is
+never free; the repeat is the evidence. Blackwell write-up sent in Ray's
+voice (25 Nov): BS 16M DS 1.56× f64 (2.6e-10 vs f64 1.2e-11, f32 9.8e-3),
+64M 1.70×; Gaussian n = 16384 auto 2.02× (m = 64) / 17.05× (m = 4096); matmul
+8192 emu 15.1×, DS 3.9×; FMA stand-in 0.99–1.03× over DS at 16M/64M
+(memory-bound; H100 1.13–1.17×).
+
+Known oddity, not a regression: `diag_f64_ops.py` "BS cndf(d1)" shows DS
+error 4.6e+283 in every run since 19 Nov, on both GPUs — far-tail values near
+0 divided by the 1e-300 floor of the relative error. Footnote it or leave that
+row out of tables.
+
+Stravinsky has no outside DNS (cannot `scp` to punakha); results files get
+here by `cat` on Stravinsky and paste into a file on punakha.
+
+### 0.1 Session log, 25 Nov (what was sent, what is running) — READ FIRST
+
+**Sent to the reviewer (25 Nov, in Ray's voice), now in the draft:** the
+Blackwell four-way purification table (job 1); the frozen backend-sweep rows
+512–8192 (times from 1946, memory from 2049); the emulation strategy check
+(no per-call flag; "emulated" = error below plain DGEMM + workspace allocated
++ speedup, all three together; emulated at every timed shape the rule
+selects; boundary shapes K = 512 / N = 512 checked structurally only; the H100
+default strategy declines at every size); Nsight instruction counts (BS FP64
+165 → 11 per option, FFMA 0; Gaussian FP64 99 → 0.04 per entry, the 240 FFMA
+per entry all inside matmul-library kernels, 0 in XLA elementwise); and the
+answers below.
+
+Reviewer's questions and the answers given:
+- **Black-Scholes reference:** the 1.2e-11 (f64) and 2.6e-10 (DS) are vs a
+  NumPy f64 evaluation of the same kernel, not an exact reference. The draft
+  now says so. The 50-digit version is `tests/diag_bs_floor.py` (in the
+  frozen tag, never run before), at 1K, 64K and 1M; 16M is out of reach
+  with a Python `decimal` reference.
+- **exp 1.2e-14:** `check_fallback.py` covers only x in [−3, 3] (4097
+  points). The binned rows (x in [−87, 88], [80, 88.7], [−87.3, −60]) come
+  from `tests/diag_ds_ops_mp.py` (in the tag, never run before).
+- **log 1.5e-12:** relative error on [0.1, 4], inflated near x = 1. Agreed
+  with the reviewer: report relative error away from 1 (the random set of
+  `diag_ds_ops_mp.py`) and describe near-1 behaviour in a sentence. No
+  script change.
+- **Per-op add/mul/div with sample size and input ranges:** the frozen run
+  has only `diag_f64_ops.py` (n = 4096, x, y ~ U[0.5, 3], seed 7, vs NumPy
+  f64: add 5.6e-15, mul 9.1e-15, div 2.6e-14). The 50-digit rows (~1M per op,
+  exponents [−30, 30] add / [−60, 60] mul, div, plus edge sets) come from
+  `diag_ds_ops_mp.py`. H100 numbers apply to the Blackwell: the per-op tables
+  of the two GPUs are identical digit for digit (only `sum` differs,
+  reduction order), since neither contracts elementwise f32 ops into FMA.
+
+**Reviewer's new finding (25 Nov): emulation is ~3× slower inside
+purification than in the sweep.** Sweep at 4096: 8.7 ms per emulated product
+→ 50 products ≈ 0.44 s, but purification with emulation takes 1.35 s. The DS
+kernel has no gap (21 ms × 50 ≈ 1.05 s vs 0.99 s). So on purification the DS
+kernel beats emulation by 1.27–1.37×, and `auto` picks the slower backend
+from n = 2116 up. Reviewer's hypothesis: cuBLAS emulation cost depends on
+the data (number of slices from the exponent spread; a density matrix spans
+many orders of magnitude, a standard-normal matrix doesn't). cuBLAS's
+default FP64 emulation uses dynamic mantissa control, so this is plausible.
+The draft carries it as an open observation with a TBD for the cause, plus a
+clause that the rule was tuned on random matrices. Native f64 elementwise is
+not the cause: "DS native" purification is 0.99–1.00× f64.
+
+**Running on punakha (H100), submitted 25 Nov ~06:30 UTC:**
+
+| job | script (new, untracked; pass code unchanged, HEAD = tag) | output | answers |
+|---|---|---|---|
+| 66611 | `tests/run_exact_ref.sh` → `diag_ds_ops_mp.py`, `diag_bs_floor.py 1024 65536`, then `1048576` | `results/exactref_NVIDIA-H100-80GB-HBM3_66611.txt`, log `logs/output/ds_66611.out` | per-op rows, exp binned, log away from 1, BS vs 50-digit |
+| 66612 | `tests/run_probe_emu.sh` → `tests/probe_emu_data.py` (L = 46, 64) | `results/probe_emu_NVIDIA-H100-80GB-HBM3_66612.txt`, log `logs/output/ds_66612.out` | the reviewer's emulation test |
+
+66612 waits for 66611 (the account is limited to one GPU at a time).
+`probe_emu_data.py` times one X @ X per backend (native, emu default, emu
+eager, DS kernel) on real purification iterates P_k (k = 0, 1, 3, 6, 12, 24)
+and P²_24, against standard-normal, uniform, normal × 10^U(−s, 0) for
+s = 4, 8, 16, and P_24 with zeros → ±1e-300. It prints the zero share and the
+log10 spread of |entries| per matrix, and an emu/normal time ratio. **On the
+H100 the default strategy never emulates, so the eager column is the test
+there.** The paper's number has to come from the Blackwell: after the H100
+result, Ray copies `tests/probe_emu_data.py` and `tests/run_probe_emu.sh` to
+Stravinsky (paste; no scp) and runs
+`DS_JOB_SCRIPT=tests/run_probe_emu.sh setsid nohup bash submit_blackwell.sh > logs/output/probe_emu_stravinsky.out 2>&1 < /dev/null &`.
+
+**Next steps, in order:** (1) when 66611 finishes, send the reviewer the
+per-op rows, exp bins, log away from 1, and BS vs the 50-digit reference
+(1K/64K/1M); (2) when 66612 finishes, report whether iterates are ~3× slower
+than normal matrices under eager emulation, and get the Blackwell run; (3)
+if confirmed, the finding is "emulation speedups measured on random matrices
+overstate a real workload", and the `auto` rule's choice on purification
+needs a sentence (or a rule change — Ray's call, it would mean a new tag);
+(4) write the H100 control (65170) tables into §5; (5) L40S.
+
+**Waiting for:**
 
 | what | where | status | then |
 |---|---|---|---|
-| **H100 control on `pasc27-freeze2`, all sections** | punakha, job number in `git log`/below (`logs/output/ds_<job>.out`, `results/frozen_NVIDIA-H100-80GB-HBM3_<job>.txt`) | started ~00:40 UTC; ~40 min (job 65146 took 37 min) | check `grep -E "^frozen\|\[frozen\]"` (must say `pasc27-freeze2`); write the H100 control tables into §5 (mark "frozen"); send to reviewer in Ray's voice |
-| **Blackwell job 1: gate + purification** | Stravinsky, Ray | **not started — the GPU is in use by someone else**; Ray starts it when `nvidia-smi` shows no processes. ~45–60 min incl. a one-time image re-pull (digest pin) | four-way purification table → reviewer first (the one result the paper has no numbers for); check the gate (strict 6/6, baseline bitwise, FFMA 0 in elementwise kernels — the reviewer needs this number from the Blackwell for the contraction claim) |
-| **Blackwell job 2: accuracy bs gauss emu fma** | Stravinsky, Ray, after job 1 | not started; ~1–1.5 h (estimate) | per-op table (erf, erfc), range sweep, Black-Scholes vs reference and with f32, Gaussian pair (n = 16384, m = 64 / 4096), backend sweep, FMA stand-in with recounted ops |
+| **H100 jobs 66611, 66612** | punakha | see §0.1 | see §0.1 next steps |
 | **L40S** | Bridges-2, Ray, week of 23 Nov | hardware not here yet | `sbatch --export=ALL,DS_JOB_SCRIPT=tests/run_frozen.sh submit_l40s.sh`; recheck the matmul cut-offs there (measured on the Blackwell only) |
-| Reviewer | — | doing the length cut on structure; 23 TBDs, mostly frozen numbers | send results as they land; Ray does citations and length |
+| Reviewer | — | 22 TBDs: the 66611 results, the emulation test, L40S, hardware citations, abstract and conclusion numbers | send results as they land; Ray does citations and length |
 
-**Blackwell commands** (Ray; one job at a time; GPU must be free):
+**Blackwell commands** (Ray; one job at a time; kept for reruns — these produced the files above):
 
 ```bash
 git fetch --tags && git checkout pasc27-freeze2 && FROZEN_SECTIONS="gate purif" DS_JOB_SCRIPT=tests/run_frozen.sh \
