@@ -32,7 +32,7 @@ this tag. A later code change gets a new tag, and the runs it affects are redone
 |---|---|---|---|
 | H100 80GB HBM3 | punakha (UTEP), Slurm | 595.71.05 | pending on `pasc27-freeze2` (`pasc27-freeze`: passed, job 65146) |
 | RTX PRO 6000 Blackwell Server Edition | Stravinsky (UO NIC) | 610.43.02 | pending |
-| L40S | Bridges-2 (PSC) | tbd | pending |
+| L40S 48 GB | AWS EC2 g6e.2xlarge (us-east-2b), Deep Learning Base AMI ami-00190236a21f16738, Apptainer 1.5.5 | 595.91.07 | passed on `pasc27-freeze2` (26 Nov 04:17 UTC) except the Nsight step: no GPU performance-counter access on the instance (`ERR_NVGPUCTRPERM`), so no instruction counts on the L40S |
 
 ## Defaults at the freeze
 

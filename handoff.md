@@ -42,6 +42,7 @@ paper should use the `pasc27-freeze2` run.
 | H100 control, all sections | `frozen_NVIDIA-H100-80GB-HBM3_65170.txt` | punakha job 65170. **Not yet written into §5** (frozen H100 tables) |
 | Blackwell job 1: gate + purif | `frozen_…Blackwell-Server-Edition_stravinsky-1124-1854.txt` | 24 Nov 18:54 UTC; gate passed |
 | Blackwell job 2: accuracy bs gauss emu fma | `frozen_…_stravinsky-1124-1946.txt` | 24 Nov 19:46 UTC; **the run the paper quotes**. Other allocations on the GPU during the matmul sweep (memory column shows −4375 / 1707 / 2291 MB at 512/1024/3072) |
+| **L40S, all sections** | `results/aws_l40s/results/frozen_NVIDIA-L40S_ip-172-31-20-132-1126-0417.txt` (+ gate dir, gpulog, `logs/output/frozen_aws_l40s.out`; tarballs `aws_l40s_results*.tar.gz` in repo root) | AWS g6e.2xlarge, driver 595.91.07, 26 Nov 04:17–05:03 UTC, all passed. **No Nsight on this system** (`ERR_NVGPUCTRPERM`, no counter access): the 4 ncu steps fail, the gate still reports OK. Instruction counts come from H100/Blackwell only |
 | Blackwell repeat: bs gauss emu fma | `frozen_…_stravinsky-1124-2049.txt` (+ `_gpulog.csv`/`_gpuprocs.csv` on Stravinsky only) | 24 Nov 20:49 UTC; another user's Xyce (8 ranks) on the GPU 21:01–21:03, during the Gaussian section |
 
 The two job-2 runs agree within 1–4% on every timing and exactly on every
@@ -62,6 +63,25 @@ Stravinsky has no outside DNS (cannot `scp` to punakha); results files get
 here by `cat` on Stravinsky and paste into a file on punakha.
 
 ### 0.1 Session log, 25 Nov (what was sent, what is running) — READ FIRST
+
+**26 Nov, FP32:FP64 ratio for the draft sentence:** queried on punakha H100
+(srun on dgx, CUDA driver API cuDeviceGetAttribute 87 =
+SINGLE_TO_DOUBLE_PRECISION_PERF_RATIO, driver 13020): **2:1**. Blackwell
+64:1 is from handoff_history.md:507 (no results file). L40S never queried; not
+in either aws_l40s tarball. No *gemm-baseline* file exists in results/ for any
+GPU; the ratio is not part of run_frozen.sh.
+
+**26 Nov, last three paper items:** (1) pipeline listing = 
+`pjrt_plugin/ds_pjrt_plugin.cpp:232-233`, unchanged since `pasc27-freeze`.
+(2) "through XLA gains nothing" re-measured in the frozen image: new
+`tests/run_xla_emu_frozen.sh` runs `probe_xla_emulation.py` with JAX pointed
+at the image's real CUDA plugin (stock XLA, no DS pass, no pip venv). H100
+job 67287 → `results/xla_emu_frozen_NVIDIA-H100-80GB-HBM3_67287.txt`: NO-GO,
+all 4 emu configs bitwise identical to native at 2048/4096, 0.99–1.04×
+(XLA uses `__cublas$lt$matmul` even in the "triton" config here; the
+"plugin configuration error" lines are JAX's discovery of the renamed module,
+harmless). (3) Blackwell: new `tests/run_blackwell_remaining.sh` = (2) + 
+`run_probe_emu.sh` (with the sparsity cases) in one Stravinsky job; Ray runs it.
 
 **Sent to the reviewer (25 Nov, in Ray's voice), now in the draft:** the
 Blackwell four-way purification table (job 1); the frozen backend-sweep rows
@@ -188,6 +208,60 @@ Stravinsky (paste; no scp) and runs
   — the low word goes subnormal; the paper needs this as the format's small-end
   range limit (~2e-31), with these numbers.
 
+- **Reviewer's reply (25 Nov, afternoon):** draft now has the per-op table
+  from 66611/66616, BS exact-reference rows (1K/64K/1M; 16M stays "vs NumPy
+  f64"), usable range ~2e-31 to 3.4e38 in limitations, emulation-in-purification
+  as "data dependence real, cause not identified; Blackwell 3.1× open". Divide:
+  table keeps 3.1e-14 (17 units); the older 1.9e-14 sweep figure was removed.
+  Corrections: BS DS/f64 max-error ratio is 5.7× at 1K (3.9e-11 / 6.9e-12),
+  16.4× at 64K, 14.1× at 1M; the "14–16×" holds from 64K up only (my earlier
+  message said it unqualified). Spread is not the mechanism (P_0: < 1 decade,
+  still 1.76×). Note in 66612: P_0, P_1, P_3 and normal × 10^U(−16, 0) all sit
+  at 5.18 ms eager at n = 4096, which looks like a ceiling, not a cost growing
+  with spread. Reviewer recommends: report `auto` as is, purification as the
+  documented case where it picks the slower backend (the more accurate one), and mention
+  the speed/accuracy flags in a sentence (wording only; code stays frozen).
+  Offers to fill abstract/conclusion from Blackwell + H100 now, leaving L40S
+  as the single placeholder. 19 TBDs left.
+- **66619 (submitted 25 Nov):** `probe_emu_data.py` with the reviewer's
+  sparsity cases added: ±1 at P_0's density (5 per row) in random positions,
+  normal values at the same positions, a ±1 band of width 5, and P_0's own
+  pattern with ±1 → `results/probe_emu_NVIDIA-H100-80GB-HBM3_66619.txt`. If the
+  sparse/banded ±1 cases reach ~1.76× eager, sparsity (row/column scaling)
+  is the trigger, not the values. Blackwell needs the updated
+  `probe_emu_data.py`, not the 66612 version.
+- **66619 (done, not yet sent to reviewer):** at n = 4096 eager, every
+  99.9%-zero case sits at the same ~5.17–5.20 ms = 1.78× normal: sparse ±1
+  (random positions), sparse normal, banded ±1, P_0 pattern ±1 — same as P_0,
+  P_1, P_3 and normal × 10^U(−16, 0). Matrices with only ±1 and 0 (spread 0)
+  are as slow as the widest spread. → **Zeros/sparsity trigger the slow path,
+  not the nonzero values**; 5.2 ms is a ceiling (max slice count), and dense
+  iterates P_6+ sit between (1.28–1.36×). Default strategy, native and DS
+  kernel: no data dependence. Careful wording: sparsity alone is *enough* to
+  hit the ceiling (dense normal × 10^U(−16, 0) hits it too), so "zeros are
+  sufficient", not "zeros are the only trigger". n = 2116: same picture,
+  ceiling 1.26–1.28×. Reply drafted for the reviewer 25 Nov (Ray's voice).
+
+- **L40S frozen run (done 26 Nov 04:17–05:03 UTC, AWS g6e.2xlarge, driver
+  595.91.07, all sections passed; results in `results/aws_l40s/`).** Ray
+  copied it here 25 Nov evening (local time). **Nsight cannot be used on
+  that system:** the 4 ncu steps fail with `ERR_NVGPUCTRPERM` (no access to GPU
+  performance counters on the instance); the gate counts them as failures but
+  the section still reports OK. Paper: instruction counts are H100/Blackwell
+  only; say so for the L40S. Everything else ran. Headline numbers:
+  gate strict 6/6, baseline bitwise 1.000×. Black-Scholes (vs NumPy f64)
+  16M DS 1.19× f64 (DS 2.6e-10, f64 1.2e-11, f32 9.8e-3), 1M 2.23×. FMA
+  stand-in DS/DS+FMA* 1.15 / 1.13 / 0.97× at 1M/16M/64M. Purification f64/run:
+  DS kernel 3.46 / 3.54 / 3.34× at n = 1024/2116/4096; `auto` 3.47 / 2.37 /
+  2.69× — **same pattern as the Blackwell: from n = 2116 `auto` picks
+  emulation and the DS kernel is faster** (1.49× / 1.24× over auto). Matmul
+  sweep: DS kernel beats emulation up to n = 4096 (35.8 vs 45.3 ms), emulation
+  wins only at 8192 (204.5 vs 315.4 ms); so the cut-off (MNK)^(1/3) ≥ 1536
+  tuned on the Blackwell is too low for the L40S (crossover between 4096 and
+  8192) — a sentence in the paper, code stays frozen. Gaussian n = 16384:
+  m = 64 auto 1.96×; m = 4096 auto (emu final) 6.47×, DS kernel only 4.47×
+  (here the rule's choice is right). Not yet sent to the reviewer.
+
 **Next steps, in order:** (0) DONE 25 Nov: reviewer write-up of 66611/66615/66616
 sent in Ray's voice (see chat); then (1) Blackwell emulation probe (Ray, when
 vLLM leaves); (1b) when 66611 finishes, send the reviewer the
@@ -203,8 +277,8 @@ needs a sentence (or a rule change — Ray's call, it would mean a new tag);
 
 | what | where | status | then |
 |---|---|---|---|
-| **H100 jobs 66611, 66612** | punakha | see §0.1 | see §0.1 next steps |
-| **L40S** | Bridges-2, Ray, week of 23 Nov | hardware not here yet | `sbatch --export=ALL,DS_JOB_SCRIPT=tests/run_frozen.sh submit_l40s.sh`; recheck the matmul cut-offs there (measured on the Blackwell only) |
+| **H100 job 66619** (sparsity probe; 66611/12/15/16 done) | punakha | done, result to send | send result to reviewer; then Blackwell probe with the same script |
+| **L40S** | AWS g6e.2xlarge | **done 26 Nov**, results in `results/aws_l40s/`; FREEZE.md updated; no Nsight there | send to reviewer (fills the L40S placeholder); make sure the instance is stopped |
 | Reviewer | — | 22 TBDs: the 66611 results, the emulation test, L40S, hardware citations, abstract and conclusion numbers | send results as they land; Ray does citations and length |
 
 **Blackwell commands** (Ray; one job at a time; kept for reruns — these produced the files above):
@@ -338,8 +412,8 @@ pending). On memory-bound GPUs, DS cost is set by the data moved between
 kernels, not by arithmetic (§5.3).
 
 **GPUs:** H100 (control: fast FP64, DS loses there), RTX PRO 6000 Blackwell
-(primary throttled GPU, FP32:FP64 = 64:1), and L40S (expected the week of
-2026-11-23). If the L40S results aren't in by 12 December, the paper
+(primary throttled GPU, FP32:FP64 = 64:1), and L40S (AWS g6e instance, us-east-2, available
+25 Nov). If the L40S results aren't in by 12 December, the paper
 presents the Blackwell as the primary throttled GPU with complete results,
 and labels the existing L40S numbers as earlier measurements from the
 previous code version.
@@ -388,7 +462,8 @@ JAX 0.12.1, pass pinned to StableHLO 1.16.3. Every job script takes
 |---|---|---|---|
 | punakha (this host) | H100 80GB | agent can run Slurm directly | `DS_JOB_SCRIPT=tests/X.sh sbatch --job-name=ds-X --account=punakha_partner_sdriver --partition=dgx --qos=punakha_dgx2_general --gres=gpu:1 --time=1:30:00 submit_apptainer.sh` → `logs/output/ds_<job>.out` |
 | Stravinsky (UO NIC) | RTX PRO 6000 Blackwell | Ray only, over ssh, no Slurm; separate filesystem | `git pull`, then `DS_JOB_SCRIPT=tests/X.sh setsid nohup bash submit_blackwell.sh > logs/output/X_stravinsky.out 2>&1 < /dev/null &` |
-| Bridges-2 (PSC) | L40S | Ray only, Slurm, account `cis260064p` | `sbatch --export=ALL,DS_JOB_SCRIPT=tests/X.sh submit_l40s.sh` |
+| AWS g6e, us-east-2 (new L40S, 25 Nov) | L40S 48 GB | Ray only, `ssh ubuntu@<ip>` (IP changes on every start), full sudo, no Slurm, **no Nsight Compute (no GPU counter access, `ERR_NVGPUCTRPERM`)**; Deep Learning Base AMI (driver + CUDA preinstalled), 200 GB disk kept across stops. Billed per running hour to Dr. Moore's NSF ACCESS allocation via CloudBank: **stop it when done** | install Apptainer once, clone repo, then same as Stravinsky: `git checkout pasc27-freeze2 && DS_JOB_SCRIPT=tests/run_frozen.sh setsid nohup bash submit_blackwell.sh > logs/output/frozen_aws_l40s.out 2>&1 < /dev/null &` |
+| Bridges-2 (PSC) | L40S | old route; source of the §5.6 "earlier" L40S numbers. Not the frozen L40S run | `sbatch --export=ALL,DS_JOB_SCRIPT=tests/X.sh submit_l40s.sh` |
 
 - **Stravinsky:** `setsid` prints "Done" immediately; that's normal. Check
   with `pgrep -af submit_blackwell`, stop with `kill -- -<pgid>`. Ray pastes

@@ -1,0 +1,58 @@
+GPU      : NVIDIA H100 80GB HBM3
+Date     : 2026-11-26T13:15:05-07:00
+Host     : hopper001.utep.edu
+Commit   : pasc27-freeze2-2-g83292ad7e909-dirty
+WARNING  : uncommitted changes in: FREEZE.md handoff.md tests/probe_emu_data.py 
+Driver   : 595.71.05
+CUDA     : 13.0 (toolkit in container)
+Python   : 3.12.3
+JAX      : jax 0.12.1, jaxlib 0.12.1
+NumPy    : 2.5.5
+cuBLAS   : 13.10.1.6 (pip wheel used by JAX)
+cuDNN    : 9.28.1.4
+Image    : docker://rcast915/ds-experiment@sha256:c15f74db18d915b4a1f0506269ecfa6bd1ce7c209d7c0fc20f0e9aad158ac7b1, pulled 2026-11-26, sif sha256 a7fec19835acb2b7...
+
+PJRT plugin: /usr/local/lib/python3.12/dist-packages/jax_plugins/xla_cuda13_disabled/xla_cuda_plugin.so (stock XLA, no DS pass)
+cuBLAS: /usr/local/cuda/lib64/libcublas.so.13.1.0.3
+
+Versions : jax 0.12.1, jaxlib 0.12.1, jax-cuda13-plugin 0.12.1, nvidia-cublas 13.10.1.6
+Jax plugin configuration error: Exception when calling jax_plugins.xla_cuda13_disabled.initialize()
+Traceback (most recent call last):
+  File "/usr/local/lib/python3.12/dist-packages/jax/_src/xla_bridge.py", line 520, in discover_pjrt_plugins
+    plugin_module.initialize()
+  File "/usr/local/lib/python3.12/dist-packages/jax_plugins/xla_cuda13_disabled/__init__.py", line 369, in initialize
+    _check_cuda_versions(raise_on_first_error = True)
+  File "/usr/local/lib/python3.12/dist-packages/jax_plugins/xla_cuda13_disabled/__init__.py", line 149, in _check_cuda_versions
+    assert cuda_versions is not None
+           ^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError
+Jax plugin configuration error: Plugin module jax_plugins.xla_cuda13 does not exist
+Devices  : [CudaDevice(id=0)]
+
+n = 2048
+  triton           0.362 ms  err vs NumPy 1.57e-15  GEMM path: cublas ['__cublas$lt$matmul']
+  cublas           0.364 ms  err vs NumPy 1.57e-15  GEMM path: cublas ['__cublas$lt$matmul']  [bitwise identical to triton]
+  cublas+emu       0.361 ms  err vs NumPy 1.57e-15  GEMM path: cublas ['__cublas$lt$matmul']  [bitwise identical to triton]
+  +eager           0.364 ms  err vs NumPy 1.57e-15  GEMM path: cublas ['__cublas$lt$matmul']  [bitwise identical to triton]
+  legacy           0.363 ms  err vs NumPy 1.57e-15  GEMM path: cublas ['__cublas$lt$matmul']  [bitwise identical to triton]
+  legacy+emu       0.359 ms  err vs NumPy 1.57e-15  GEMM path: cublas ['__cublas$lt$matmul']  [bitwise identical to triton]
+  legacy+eager     0.357 ms  err vs NumPy 1.57e-15  GEMM path: cublas ['__cublas$lt$matmul']  [bitwise identical to triton]
+  cublas+emu   vs cublas: 1.01x faster, output bitwise identical -> emulation NOT taken
+  +eager       vs cublas: 1.00x faster, output bitwise identical -> emulation NOT taken
+  legacy+emu   vs legacy: 1.01x faster, output bitwise identical -> emulation NOT taken
+  legacy+eager vs legacy: 1.02x faster, output bitwise identical -> emulation NOT taken
+
+n = 4096
+  triton           2.350 ms  err vs NumPy 2.21e-15  GEMM path: cublas ['__cublas$lt$matmul']
+  cublas           2.359 ms  err vs NumPy 2.21e-15  GEMM path: cublas ['__cublas$lt$matmul']  [bitwise identical to triton]
+  cublas+emu       2.373 ms  err vs NumPy 2.21e-15  GEMM path: cublas ['__cublas$lt$matmul']  [bitwise identical to triton]
+  +eager           2.327 ms  err vs NumPy 2.21e-15  GEMM path: cublas ['__cublas$lt$matmul']  [bitwise identical to triton]
+  legacy           2.372 ms  err vs NumPy 2.21e-15  GEMM path: cublas ['__cublas$lt$matmul']  [bitwise identical to triton]
+  legacy+emu       2.362 ms  err vs NumPy 2.21e-15  GEMM path: cublas ['__cublas$lt$matmul']  [bitwise identical to triton]
+  legacy+eager     2.291 ms  err vs NumPy 2.21e-15  GEMM path: cublas ['__cublas$lt$matmul']  [bitwise identical to triton]
+  cublas+emu   vs cublas: 0.99x faster, output bitwise identical -> emulation NOT taken
+  +eager       vs cublas: 1.01x faster, output bitwise identical -> emulation NOT taken
+  legacy+emu   vs legacy: 1.00x faster, output bitwise identical -> emulation NOT taken
+  legacy+eager vs legacy: 1.04x faster, output bitwise identical -> emulation NOT taken
+
+VERDICT: NO-GO -- emulation not taken from JAX in any configuration

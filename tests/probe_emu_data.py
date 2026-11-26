@@ -152,6 +152,26 @@ def main():
             for k in ITERS_KEPT:
                 mats[f"P_{k}"] = iters[f"P_{k}"]
             mats[f"P2_{ITERS_KEPT[-1]}"] = iters[f"P2_{ITERS_KEPT[-1]}"]
+            # Reviewer (25 Nov): is it sparsity, not the entry values? P_0 is
+            # 99.9% zeros with nonzeros spanning < 1 decade, yet as slow as
+            # spread 10^-16. Unit-magnitude nonzeros at P_0's density: random
+            # positions, a band, and P_0's own pattern; plus normal values at
+            # random positions, the same density.
+            first = iters[f"P_{ITERS_KEPT[0]}"]
+            nnz = int(np.count_nonzero(first))
+            per_row = max(1, round(nnz / n))
+            sign = lambda shape: np.where(rng.random(shape) < 0.5, -1.0, 1.0)
+            sp = np.zeros((n, n))
+            idx = rng.choice(n * n, nnz, replace=False)
+            sp.flat[idx] = sign(nnz)
+            mats["sparse +-1 (P_0 density)"] = sp
+            sn = np.zeros((n, n))
+            sn.flat[idx] = rng.standard_normal(nnz)
+            mats["sparse normal (P_0 dens.)"] = sn
+            half = per_row // 2
+            off = np.abs(np.subtract.outer(np.arange(n), np.arange(n)))
+            mats[f"banded +-1 (width {2 * half + 1})"] = np.where(off <= half, sign((n, n)), 0.0)
+            mats["P_0 pattern, +-1"] = np.where(first != 0, sign((n, n)), 0.0)
             last = iters[f"P_{ITERS_KEPT[-1]}"]
             tiny = np.where(last == 0, 1e-300 * np.sign(rng.standard_normal(last.shape)), last)
             mats[f"P_{ITERS_KEPT[-1]}, zeros -> tiny"] = tiny
@@ -166,14 +186,14 @@ def main():
                 except RuntimeError as e:
                     print(f"  [{bname} n={n} failed: {e}]")
             print(f"\n  n = {n} (L = {L})")
-            hdr = f"  {'matrix':<26} {'zeros':>6} {'spread':>7} {'p1':>5}"
+            hdr = f"  {'matrix':<28} {'zeros':>6} {'spread':>7} {'p1':>5}"
             hdr += "".join(f" {b + ' ms':>13} {'err':>8}" for b, _ in BACKENDS if b in res)
             ratio_of = [b for b in ("emu", "emu-eager") if b in res]
             hdr += "".join(f" {b + '/normal':>16}" for b in ratio_of)
             print(hdr)
             for name, key in keys.items():
                 z, sp, p1 = spread(mats[name])
-                line = f"  {name:<26} {100 * z:5.1f}% {sp:7.1f} {p1:5.1f}"
+                line = f"  {name:<28} {100 * z:5.1f}% {sp:7.1f} {p1:5.1f}"
                 for b, _ in BACKENDS:
                     if b in res:
                         d = res[b][key]
