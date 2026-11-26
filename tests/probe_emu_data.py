@@ -26,6 +26,8 @@ below plain DGEMM's is the sign that it emulated).
 Backends: native (DS_BYPASS=1), emu (DS_ELEMENTWISE=0 DS_MATMUL=emu, cuBLAS
 default strategy), emu-eager (+ CUBLAS_EMULATION_STRATEGY=eager), ds (DS
 matmul kernel), each in its own process; DS_PROBE_BACKENDS=a,b picks some.
+MB per backend (native, emu, emu-eager): device memory for one product, one
+process per matrix (DS_PROBE_MEM=0 skips it).
 
     PJRT_NAMES_AND_LIBRARY_PATHS=cuda:<plugin> python3 tests/probe_emu_data.py [L ...]   # default 46 64
 """
@@ -99,6 +101,34 @@ for name in names:
                  "err": float(np.linalg.norm(y - ref) / np.linalg.norm(ref))}
 print("RESULT " + json.dumps(res))
 """
+
+# Device memory for one product, one matrix per process (cuBLAS keeps its
+# workspace after the first call, so later matrices in the same process would
+# show nothing). Same definition as bench_matmul_backends.py's memory column:
+# XLA preallocation off, platform allocator, cudaMemGetInfo after one call
+# minus before it (output buffer included; emu - native = emulation's extra).
+MEM_CHILD = r"""
+import ctypes, json, os, sys
+os.environ["JAX_ENABLE_X64"] = "1"
+import numpy as np, jax, jax.numpy as jnp
+def used():
+    for name in ("libcudart.so.13", "libcudart.so.12", "libcudart.so"):
+        try:
+            rt = ctypes.CDLL(name); break
+        except OSError:
+            rt = None
+    if rt is None:
+        return None
+    free, total = ctypes.c_size_t(), ctypes.c_size_t()
+    rt.cudaMemGetInfo(ctypes.byref(free), ctypes.byref(total))
+    return total.value - free.value
+A = jnp.asarray(np.load(sys.argv[1])[sys.argv[2]]); A.block_until_ready()
+f = jax.jit(lambda x, y: x @ y)
+before = used(); f(A, A).block_until_ready(); after = used()
+print("RESULT " + json.dumps({"mem": None if before is None else after - before}))
+"""
+MEM_BACKENDS = ("native", "emu", "emu-eager")
+MEASURE_MEM = os.environ.get("DS_PROBE_MEM", "1") != "0"
 
 
 def env_for(extra):
@@ -185,9 +215,27 @@ def main():
                     res[bname] = child(TIME_CHILD, [mf, ",".join(keys.values()), str(WARMUP), str(REPS)], env)
                 except RuntimeError as e:
                     print(f"  [{bname} n={n} failed: {e}]")
+            mem = {}
+            if MEASURE_MEM:
+                mem_env = {"XLA_PYTHON_CLIENT_PREALLOCATE": "false",
+                           "XLA_PYTHON_CLIENT_ALLOCATOR": "platform"}
+                for bname, env in BACKENDS:
+                    if bname not in MEM_BACKENDS or bname not in res:
+                        continue
+                    mem[bname] = {}
+                    for key in keys.values():
+                        try:
+                            m = child(MEM_CHILD, [mf, key], dict(env, **mem_env))
+                            mem[bname][key] = m["mem"] if m else None
+                        except RuntimeError:
+                            mem[bname][key] = None
             print(f"\n  n = {n} (L = {L})")
+            if mem:
+                print("  MB = device memory for one product, fresh process per matrix "
+                      "(output included; emu MB - native MB = emulation workspace)")
             hdr = f"  {'matrix':<28} {'zeros':>6} {'spread':>7} {'p1':>5}"
-            hdr += "".join(f" {b + ' ms':>13} {'err':>8}" for b, _ in BACKENDS if b in res)
+            hdr += "".join(f" {b + ' ms':>13} {'err':>8}" + (f" {'MB':>6}" if b in mem else "")
+                           for b, _ in BACKENDS if b in res)
             ratio_of = [b for b in ("emu", "emu-eager") if b in res]
             hdr += "".join(f" {b + '/normal':>16}" for b in ratio_of)
             print(hdr)
@@ -198,6 +246,9 @@ def main():
                     if b in res:
                         d = res[b][key]
                         line += f" {d['ms']:13.3f} {d['err']:8.1e}"
+                        if b in mem:
+                            v = mem[b].get(key)
+                            line += f" {v / 2**20:6.0f}" if v is not None else f" {'?':>6}"
                 for b in ratio_of:
                     line += f" {res[b][key]['ms'] / res[b][keys['normal']]['ms']:15.2f}x"
                 print(line, flush=True)

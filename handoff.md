@@ -83,7 +83,7 @@ Gate's 4 Nsight steps fail on AWS (`ERR_NVGPUCTRPERM`), expected. Job 1 header
 must read `frozen : YES, tag pasc27-freeze2`. Results come back as a tarball
 (`results/ logs/output/ aws_g7e/`), like `aws_l40s_results*.tar.gz`.
 
-**Pending on punakha: H100 job 67297** = `run_probe_emu.sh` testing the new
+**DONE, pushed: H100 job 67297** (passed; default declines every matrix on H100, MB = native 68; eager 1318 MB at 4096 / 486 at 2116 for every matrix, matches sweep 1316) = `run_probe_emu.sh` testing the new
 `MB` column in `tests/probe_emu_data.py` (uncommitted when submitted;
 fresh process per matrix, cudaMemGetInfo delta, prealloc off, platform
 allocator; native/emu/emu-eager; `DS_PROBE_MEM=0` skips). **Push it to `main`
@@ -108,6 +108,19 @@ and `stablehlo_pass/` identical between the tag and `main`. Evidence that the
 composite step works: frozen H100 65170 check_fallback: erf DS err 2.08e-14
 (f64 2.2e-16, f32 2.2e-7) under DS_STRICT=1 with no unsupported ops; gate
 strict mode 6/6. Without the composite step erf would degrade to f32.
+
+**Reviewer, 26 Nov:** pipeline listing in both main-acm.tex and main-reframed.tex;
+2 placeholders left (XLA re-measure, Blackwell probe → G7e). Dropped my
+counterfactual "without the composite step erf drops to f32 (2.2e-7)": not
+measured at the tag, and it contradicts the fallback semantics (unsupported op
+reads the original f64 value; DsTransformPass.cpp:1852-1859). The "reverts to
+f32" wording in the pass header (line 42) and plugin comment
+(ds_pjrt_plugin.cpp:224-228) is stale; that is where it came from. Reviewer's
+test → **H100 job 67299**: worktree `../ds_nocomposite` at the tag with only
+`stablehlo-legalize-composite-to-call` removed (uncommitted experiment),
+`nocomp_check.sh` = check_fallback.py with DS_WARN_UNSUPPORTED=1 →
+`../ds_nocomposite/results/nocomposite_67299.txt`. erf err ~2e-16 → fallback
+claim holds; ~2e-7 → tell reviewer to qualify it. Remove the worktree after.
 
 **One-liner for the FP32:FP64 ratio (host, no container):**
 `python3 -c 'import ctypes as C;c=C.CDLL("libcuda.so.1");c.cuInit(0);d=C.c_int();c.cuDeviceGet(C.byref(d),0);v=C.c_int();c.cuDeviceGetAttribute(C.byref(v),87,d);print(v.value)'`
