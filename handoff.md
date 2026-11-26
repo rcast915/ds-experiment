@@ -64,6 +64,54 @@ here by `cat` on Stravinsky and paste into a file on punakha.
 
 ### 0.1 Session log, 25 Nov (what was sent, what is running) — READ FIRST
 
+**>>> STATE AT 26 Nov (late): AWS G7e Blackwell run IN PROGRESS (Ray). <<<**
+Ray started an AWS G7e (RTX PRO 6000 Blackwell Server Edition, dedicated
+single GPU) with his own runner script (not in the repo; it writes a status
+file naming each job's `*_gpulog` file, and pulls `main` right before job 3,
+~1.5–2 h in). Jobs, in order, one at a time:
+
+| # | checkout | DS_JOB_SCRIPT | extra env | for the paper |
+|---|---|---|---|---|
+| 0 | — | (host) | — | `nvidia-smi`, `-q -d CLOCK,POWER,PERFORMANCE,ECC`, FP32:FP64 one-liner (expect 64), `lscpu`, instance/AMI/zone |
+| 1 | `pasc27-freeze2` | `tests/run_frozen.sh` | `DS_EMU_SIZES="512 1024 1536 2048 3072 4096 8192 12288 16384"`, `DS_VARIANT_SIZES="1048576,16777216,67108864"` | all frozen sections; 5% comparison; matmul rows 12288/16384; 1M BS if the per-call floor is gone |
+| 2 | `pasc27-freeze2` | `tests/run_gauss.sh` | `GAUSS_SECTIONS="gram final" GAUSS_GRAM_N="2048 4096 8192" GAUSS_GRAM_D="16 64 128 256" GAUSS_FINAL_N="8192 16384" GAUSS_FINAL_M="64 128 256 512 1024 2048"` | rectangular crossovers (Gram d ≤ 128, final m ≤ 256) |
+| 3 | `main` | `tests/run_blackwell_remaining.sh` | — | XLA probe (80.4 vs 8.4 ms) + emu-vs-data probe, default strategy, per-iterate err (+ MB if pushed) |
+| 4 | `main` | `tests/run_exact_ref.sh` | — | per-op + BS vs 50-digit reference on Blackwell |
+| 5 | `main` | `tests/run_purif_eager.sh` (optional) | — | whole loop under eager; rename output (no GPU in name) |
+
+Gate's 4 Nsight steps fail on AWS (`ERR_NVGPUCTRPERM`), expected. Job 1 header
+must read `frozen : YES, tag pasc27-freeze2`. Results come back as a tarball
+(`results/ logs/output/ aws_g7e/`), like `aws_l40s_results*.tar.gz`.
+
+**Pending on punakha: H100 job 67297** = `run_probe_emu.sh` testing the new
+`MB` column in `tests/probe_emu_data.py` (uncommitted when submitted;
+fresh process per matrix, cudaMemGetInfo delta, prealloc off, platform
+allocator; native/emu/emu-eager; `DS_PROBE_MEM=0` skips). **Push it to `main`
+only if 67297 passes AND before the G7e job 3 pulls**; otherwise leave `main`
+alone (job 3 then runs without MB). Output
+`results/probe_emu_NVIDIA-H100-80GB-HBM3_67297.txt`.
+
+**When the G7e tarball arrives:** (a) apply the 5% acceptance rule to every
+timing vs Stravinsky (1946 for accuracy/bs/gauss/emu/fma, 1854 for purif)
+BEFORE choosing a source; >5% → find cause (CPU, driver, power limit, ECC)
+first; (b) check each job's gpulog for throttling; (c) add the G7e row to
+FREEZE.md (driver; Stravinsky 610.43.02); (d) write up for the reviewer in Ray's
+voice — reviewer replaces Blackwell numbers in `main-reframed.tex` and
+`main-acm.tex` in one pass (4 tables, ~12 sentences). Instruction counts stay
+from the Stravinsky gate (one sentence). "~90% DRAM throughput" → mark as a
+development measurement. Still open elsewhere: L40S FP32:FP64 ratio (one-liner
+on the g6e), L40S results not yet sent to the reviewer.
+
+**Pipeline verification (for the paper's listing), 26 Nov:** pipeline string
+at `pasc27-freeze2` (`5e1a866`) = `ds_pjrt_plugin.cpp:232-233`; `pjrt_plugin/`
+and `stablehlo_pass/` identical between the tag and `main`. Evidence that the
+composite step works: frozen H100 65170 check_fallback: erf DS err 2.08e-14
+(f64 2.2e-16, f32 2.2e-7) under DS_STRICT=1 with no unsupported ops; gate
+strict mode 6/6. Without the composite step erf would degrade to f32.
+
+**One-liner for the FP32:FP64 ratio (host, no container):**
+`python3 -c 'import ctypes as C;c=C.CDLL("libcuda.so.1");c.cuInit(0);d=C.c_int();c.cuDeviceGet(C.byref(d),0);v=C.c_int();c.cuDeviceGetAttribute(C.byref(v),87,d);print(v.value)'`
+
 **26 Nov, FP32:FP64 ratio for the draft sentence:** queried on punakha H100
 (srun on dgx, CUDA driver API cuDeviceGetAttribute 87 =
 SINGLE_TO_DOUBLE_PRECISION_PERF_RATIO, driver 13020): **2:1**. Blackwell
@@ -82,6 +130,21 @@ all 4 emu configs bitwise identical to native at 2048/4096, 0.99–1.04×
 "plugin configuration error" lines are JAX's discovery of the renamed module,
 harmless). (3) Blackwell: new `tests/run_blackwell_remaining.sh` = (2) + 
 `run_probe_emu.sh` (with the sparsity cases) in one Stravinsky job; Ray runs it.
+
+**26 Nov, reviewer decision: Blackwell timings move to AWS G7e (option 1).**
+Acceptance rule fixed before looking: G7e within ~5% of Stravinsky →
+replaces it everywhere; more → stop and find the cause (CPU, driver, power
+limit). Record driver (Stravinsky 610.43.02). Instruction counts stay from
+Stravinsky (one sentence). Additions on the G7e: matmul sweep + 12288, 16384;
+re-measure the rectangular crossovers (Gram d ≤ 128 / final m ≤ 256, from
+pre-freeze `gauss_rule_stravinsky.out`) = bench_gauss `gram final` sections,
+not in run_frozen; XLA figures (80.4 vs 8.4 ms at 4096); probe under the
+default strategy with error and workspace per iterate (reviewer's guess:
+default declines some sparse iterates → throttled DGEMM). Purification and
+Gaussian emu-alone rows are already in run_frozen. "~90% DRAM throughput"
+was DS_AB_NCU pre-freeze; the frozen gate measures instruction counts only, so it
+can't confirm it → mark as development measurement unless re-run on Stravinsky.
+Reviewer edits main-reframed.tex and main-acm.tex in one pass when results land.
 
 **Sent to the reviewer (25 Nov, in Ray's voice), now in the draft:** the
 Blackwell four-way purification table (job 1); the frozen backend-sweep rows
