@@ -1,0 +1,35 @@
+# Experiment, not frozen: pasc27-freeze2 (5e1a866) with one change in pjrt_plugin/ds_pjrt_plugin.cpp pipeline:
+#   - func.func(stablehlo-legalize-composite-to-call),inline,func.func(ds-transform),stablehlo-legalize-to-vhlo
+#   + inline,func.func(ds-transform),stablehlo-legalize-to-vhlo
+# (git calls inside the container fail for a worktree; the diff was checked on the host.) H100 job 67299.
+GPU      : NVIDIA H100 80GB HBM3
+Date     : 2026-11-26T14:17:49-07:00
+Host     : hopper001.utep.edu
+Commit   : unknown
+fatal: not a git repository: /o_home/racastaneda3/ds_experiment/.git/worktrees/ds_nocomposite
+WARNING  : uncommitted changes in: 
+Driver   : 595.71.05
+CUDA     : 13.0 (toolkit in container)
+Python   : 3.12.3
+JAX      : jax 0.12.1, jaxlib 0.12.1
+NumPy    : 2.5.5
+cuBLAS   : 13.10.1.6 (pip wheel used by JAX)
+cuDNN    : 9.28.1.4
+Image    : docker://rcast915/ds-experiment@sha256:c15f74db18d915b4a1f0506269ecfa6bd1ce7c209d7c0fc20f0e9aad158ac7b1, pulled 2026-11-26, sif sha256 7b1fe6cf94d3315d...
+
+fatal: not a git repository: /o_home/racastaneda3/ds_experiment/.git/worktrees/ds_nocomposite
+
+### check_fallback.py, DS_WARN_UNSUPPORTED=1
+fn        DS err   f64 err   f32 err          strict  unsupported ops (DS_WARN_UNSUPPORTED)  |  composites  |  ops in the lowered program
+erf     2.17e-16  2.17e-16  2.22e-07    aborted (-6)  stablehlo.composite  |  -  |  chlo.erf mhlo.num_partitions mhlo.num_replicas
+erfc    2.46e-14  6.49e-16  3.31e-07              ok  -  |  -  |  mhlo.num_partitions mhlo.num_replicas abs add broadcast_in_dim compare constant divide exponential minimum multiply negate select subtract
+log1p   2.21e-16  2.21e-16  7.58e-08    aborted (-6)  stablehlo.log_plus_one  |  -  |  mhlo.num_partitions mhlo.num_replicas log_plus_one
+expm1   2.20e-16  2.20e-16  9.41e-08    aborted (-6)  stablehlo.exponential_minus_one  |  -  |  mhlo.num_partitions mhlo.num_replicas exponential_minus_one
+tanh    3.97e-16  3.97e-16  2.64e-07    aborted (-6)  stablehlo.tanh  |  -  |  mhlo.num_partitions mhlo.num_replicas tanh
+sin     2.20e-16  2.20e-16  1.08e-07    aborted (-6)  stablehlo.sine  |  -  |  mhlo.num_partitions mhlo.num_replicas sine
+cos     2.22e-16  2.22e-16  1.01e-07    aborted (-6)  stablehlo.cosine  |  -  |  mhlo.num_partitions mhlo.num_replicas cosine
+pow     2.22e-16  2.22e-16  1.55e-07    aborted (-6)  stablehlo.power  |  -  |  mhlo.num_partitions mhlo.num_replicas broadcast_in_dim constant power
+rsqrt   2.22e-16  2.22e-16  1.11e-07    aborted (-6)  stablehlo.rsqrt  |  -  |  mhlo.num_partitions mhlo.num_replicas rsqrt
+exp     1.23e-14  2.20e-16  1.24e-07              ok  -  |  -  |  mhlo.num_partitions mhlo.num_replicas exponential
+log     1.51e-12  2.15e-16  7.52e-08              ok  -  |  -  |  mhlo.num_partitions mhlo.num_replicas log
+sqrt    7.22e-15  0.00e+00  9.08e-08              ok  -  |  -  |  mhlo.num_partitions mhlo.num_replicas sqrt

@@ -120,7 +120,7 @@ test → **H100 job 67299**: worktree `../ds_nocomposite` at the tag with only
 `stablehlo-legalize-composite-to-call` removed (uncommitted experiment),
 `nocomp_check.sh` = check_fallback.py with DS_WARN_UNSUPPORTED=1 →
 `../ds_nocomposite/results/nocomposite_67299.txt`. erf err ~2e-16 → fallback
-claim holds; ~2e-7 → tell reviewer to qualify it. Remove the worktree after.
+claim holds; ~2e-7 → tell reviewer to qualify it. **RESULT (67299):** erf DS err 2.17e-16 = f64 err exactly (f32 2.2e-7): the unhandled `stablehlo.composite` falls back to native f64 like any unsupported op; DS_WARN_UNSUPPORTED names it; DS_STRICT=1 aborts (-6). Fallback claim holds, no exception. Saved as `results/nocomposite_NVIDIA-H100-80GB-HBM3_67299.txt`; worktree removed. After the paper: fix the stale 'reverts to f32' comments (pass header line 42, plugin 224-228; new tag).
 
 **One-liner for the FP32:FP64 ratio (host, no container):**
 `python3 -c 'import ctypes as C;c=C.CDLL("libcuda.so.1");c.cuInit(0);d=C.c_int();c.cuDeviceGet(C.byref(d),0);v=C.c_int();c.cuDeviceGetAttribute(C.byref(v),87,d);print(v.value)'`
