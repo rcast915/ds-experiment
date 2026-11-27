@@ -75,8 +75,9 @@ runs needed for PASC27. Post-paper only: fix stale "reverts to f32" comments
 (pass header line 42, plugin 224-228; new tag). <<<**
 
 **26 Nov (late), repo cleanup (Ray's request; paper artifact).**
-- **Artifact = separate repo `../ds-experiment-artifact`** (local git, 1 commit
-  `8cd8dea`, tag `pasc27-artifact`, no remote yet). Code = `git archive
+- **Artifact = separate repo `../ds-experiment-artifact`** (1 commit `b842677`, tag
+  `pasc27-artifact`, author racast915@gmail.com; pushed 26 Nov to the PRIVATE
+  repo github.com/rcast915/ds-experiment-artifact). Code = `git archive
   pasc27-freeze2`, verified byte-identical for `stablehlo_pass/ pjrt_plugin/ cpp/`,
   plus the 8 post-tag measurement scripts. Prototypes, handoffs and dev-only
   scripts left out. Results are curated per system: `results/{h100,
@@ -87,9 +88,9 @@ runs needed for PASC27. Post-paper only: fix stale "reverts to f32" comments
   **Ray: no mention of Claude/Anthropic anywhere in that repo** (checked: none).
 - **Open before publishing it:** (1) the `libmds` tables say "© 2026 UTEP,
   contributor Christoph Lauter, All rights reserved": Lauter/UTEP must allow
-  the release, and the repo needs a top-level LICENSE (Ray's choice); (2) the
-  commit author email is the host default `racastaneda3@punakha.utep.edu`;
-  amend it if Ray wants another identity; (3) create the GitHub/Zenodo remote.
+  the release, and the repo needs a top-level LICENSE (Ray's choice); (2) make it
+  public / archive on Zenodo when Ray decides. The paper (`paper/`, now
+  gitignored) is never pushed to either repo (Ray: it was only for context).
 - **Dev repo tidied:** everything not used by the paper went to `archive/`:
   `git mv` for tracked files (`python/ double_single_ray/ blackscholes/`, old
   `*_results.txt`, `submit_l40s.sh`, 19 dev-only `tests/` scripts incl.

@@ -26,3 +26,6 @@ archive/results/
 archive/logs/
 archive/aws_tarballs/
 archive/third_party/
+
+# Paper draft: local reference only, never committed
+paper/
