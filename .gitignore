@@ -20,3 +20,9 @@ cpp/ds_gemm/build/
 # CUDA 13 JAX venv for the XLA emulation probe
 .venv-cuda13/
 .ds_build_stamp
+
+# Archived development material (kept locally, not tracked)
+archive/results/
+archive/logs/
+archive/aws_tarballs/
+archive/third_party/

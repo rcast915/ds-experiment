@@ -64,7 +64,92 @@ here by `cat` on Stravinsky and paste into a file on punakha.
 
 ### 0.1 Session log, 25 Nov (what was sent, what is running) — READ FIRST
 
-**>>> STATE AT 26 Nov (late): AWS G7e Blackwell run IN PROGRESS (Ray). <<<**
+**>>> STATE AT 26 Nov (night): AWS G7e Blackwell run DONE, results in
+`results/aws_g7e/`. 5% rule tripped on short timings only (cause: Stravinsky
+per-call floor). Ray DECIDED: G7e is the Blackwell source everywhere.
+Instruction counts stay from the Stravinsky gate (1854, same tag, same GPU
+model); paper says "second system that permits GPU performance-counter
+access". Reviewer note: `results/aws_g7e/REVIEWER_NOTE_G7e.md` (Ray's voice).
+**Ray, 26 Nov (late): everything needed for the paper is DONE.** No further
+runs needed for PASC27. Post-paper only: fix stale "reverts to f32" comments
+(pass header line 42, plugin 224-228; new tag). <<<**
+
+**26 Nov (late), repo cleanup (Ray's request; paper artifact).**
+- **Artifact = separate repo `../ds-experiment-artifact`** (local git, 1 commit
+  `8cd8dea`, tag `pasc27-artifact`, no remote yet). Code = `git archive
+  pasc27-freeze2`, verified byte-identical for `stablehlo_pass/ pjrt_plugin/ cpp/`,
+  plus the 8 post-tag measurement scripts. Prototypes, handoffs and dev-only
+  scripts left out. Results are curated per system: `results/{h100,
+  blackwell_g7e, blackwell_stravinsky, l40s, figures}`; REVIEWER_NOTE/REPLY.md
+  left out. Home paths, Slurm account and shell prompts redacted (stated in
+  its README). New README (paper claim → script → results file), FREEZE.md
+  with the final gate status, and `experiments/no_composite.patch` (67299).
+  **Ray: no mention of Claude/Anthropic anywhere in that repo** (checked: none).
+- **Open before publishing it:** (1) the `libmds` tables say "© 2026 UTEP,
+  contributor Christoph Lauter, All rights reserved": Lauter/UTEP must allow
+  the release, and the repo needs a top-level LICENSE (Ray's choice); (2) the
+  commit author email is the host default `racastaneda3@punakha.utep.edu`;
+  amend it if Ray wants another identity; (3) create the GitHub/Zenodo remote.
+- **Dev repo tidied:** everything not used by the paper went to `archive/`:
+  `git mv` for tracked files (`python/ double_single_ray/ blackscholes/`, old
+  `*_results.txt`, `submit_l40s.sh`, 19 dev-only `tests/` scripts incl.
+  `run_purification.sh`, `run_emu.sh`, `run_fma_bound.sh`, `run_cmd.sh`,
+  `check_normalized.py`), plain `mv` (gitignored) for the 119 pre-freeze
+  results, old `logs/`, the AWS tarballs and `double-single-libm-main/`. `NaN`
+  (empty) deleted. Commands in §3/§5 that name an archived script now need
+  `archive/tests/…`.
+
+**26 Nov (night), reviewer asked for figure data:** Fig 1 = full frozen L40S
+matmul sweep 512–8192 (native/ds/emu default/eager); Fig 2 = probe per-iterate
+times (P_0,1,3,6,12,24, P2_24 + normal baseline), H100 67297 + G7e, n 2116/4096.
+Reply + CSVs in `results/reviewer_figures/` (all 108 values script-checked
+against the source files). Flagged: L40S mem column reads 12 MB for every
+backend (doesn't capture emu workspace, don't plot it); H100 Fig 2 must use the
+eager column (default never emulates there).
+
+**G7e results, checked 26 Nov (night).** Tarball `aws_g7e_results.tar.gz`
+(17:12). All 5 jobs exit 0, header `frozen : YES, tag pasc27-freeze2 (5e1a866),
+clean tree`, `[frozen] all passed (gate purif accuracy bs gauss emu fma)`.
+Gate: everything OK except 4 Nsight steps = `ERR_NVGPUCTRPERM` (expected).
+Host: g7e.2xlarge us-east-2c, driver 595.91.07 (Stravinsky 610.43.02),
+Xeon 8559C 8 vCPU, FP32:FP64 64:1. gpulogs: no thermal/HW slowdown in any job;
+SW power cap on <1% of loaded samples (job 1: 41/4960), SM median 2362 MHz.
+Filed in `results/aws_g7e/` (tarball's 9 byte-identical copies of H100/Stravinsky
+files left out). FREEZE.md row added.
+- **(a) 5% rule vs Stravinsky (1946; purif vs 1854):** every GPU-bound timing
+  agrees within 0–4% (purif n=2116/4096 all rows, matmul native/ds 4096 & 8192,
+  emu 8192, Gauss m=4096, Gauss m=64 f64). **Rule exceeded** wherever the time
+  is short: G7e faster by a near-constant **0.5–1.4 ms per timed call** at every
+  size (BS 1K–1M −70…−92%, BS/variants/fma 16M −21…−31%, 67M −8…−12%; matmul
+  512–2048 −12…−77%, emu 4096 −13%; Gauss m=64 DS −7%, f32 rows; purif 1024 DS
+  −5.8%). Additive, size-independent → the Stravinsky per-call floor (§3
+  "Overhead floors", 0.5–0.9 ms), not GPU speed; G7e BS 1K = 0.061 ms, i.e. no
+  floor. Not CPU/driver/power on the GPU side (gpulogs clean). **Consequence for
+  the paper:** ratios move where the floor was in the denominator: BS f64/DS 16M
+  1.57→1.74, 67M 1.70→1.78, 1M 1.41→2.05 (now usable); emu/native 4096
+  9.21→10.30; 2048 4.37→6.04; Gauss m=64 DS 2.02→2.09. GPU-bound ratios
+  unchanged (purif DS 4096 4.01→3.92, auto 2.92→2.92).
+- **New rows:** matmul 12288: native 2094.8 / ds 551.6 / emu 120.5 ms (17.4×);
+  16384: 4962.2 / 1305.7 / 287.2 ms (17.3×), emu workspace 6.7 GB.
+- **Rectangular crossovers reproduce the pre-freeze rule:** Gram: emu default
+  declines every shape (err 0 = native); DS kernel best for d ≤ 128 (forced emu
+  ties/wins only at d=256, n ≥ 4096). Final: DS kernel wins m ≤ 256 (n=8192
+  6.67 vs 9.28 ms; n=16384 24.8 vs 35.4), emu wins m ≥ 512.
+- **XLA probe (Blackwell):** NO-GO, same as H100. XLA 4096 = 78.2 ms (all
+  "emu" configs = a different native cuBLAS algorithm, err 9.6e-16, not
+  emulated) vs our emu 7.6 ms. Replaces the "80.4 vs 8.4 ms" placeholder.
+- **Emu-vs-data probe (default strategy):** emulation taken for dense iterates
+  (normal 4096: 7.19 ms, 1316 MB); for P_0, P_1, P_3, sparse ±1, banded and
+  spread 10^-16 the emulated call costs 89 ms at 4096 (13.2 ms at 2116) —
+  12.4× the normal case and ~14% SLOWER than native (78.2), workspace still
+  1316 MB. P_6 onward back to 8.5–9.0 ms. Reviewer's guess half right: not
+  declined, but a slow path on the sparse/wide-range early iterates. Plausibly
+  why purif DS+emu (1346) is slower than DS (1000) at 4096: 6 slow matmuls ≈
+  0.5 s. Not yet verified per iterate.
+- **Exact reference:** per-op, binned, BS by stage: bitwise identical to H100
+  66611/66616.
+- **Purif eager:** same as default (4096 DS auto 1344.8 vs 1346.5 ms).
+
 Ray started an AWS G7e (RTX PRO 6000 Blackwell Server Edition, dedicated
 single GPU) with his own runner script (not in the repo; it writes a status
 file naming each job's `*_gpulog` file, and pulls `main` right before job 3,
@@ -439,8 +524,7 @@ first) → H100 control → L40S.
 | 9 | Gate script | ✅ `tests/run_gate.sh`, passes on the H100 |
 | 10 | Tag the freeze | ✅ `pasc27-freeze` → `d3453d3`; frozen runs §0.0 |
 
-Untracked junk in the repo root (`NaN`, `double-single-libm-main/`): ask Ray
-before deleting.
+Untracked junk in the repo root: cleaned up 26 Nov (see §0.1, moved to `archive/`).
 
 ---
 
