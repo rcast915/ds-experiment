@@ -30,8 +30,9 @@ this tag. A later code change gets a new tag, and the runs it affects are redone
 
 | GPU | host | driver | gate |
 |---|---|---|---|
-| H100 80GB HBM3 | punakha (UTEP), Slurm | 595.71.05 | pending on `pasc27-freeze2` (`pasc27-freeze`: passed, job 65146) |
-| RTX PRO 6000 Blackwell Server Edition | Stravinsky (UO NIC) | 610.43.02 | pending |
+| H100 80GB HBM3 | punakha (UTEP), Slurm | 595.71.05 | passed on `pasc27-freeze2` (job 65170, all sections; `results/frozen_NVIDIA-H100-80GB-HBM3_65170.txt`) |
+| RTX PRO 6000 Blackwell Server Edition | Stravinsky (UO NIC) | 610.43.02 | passed on `pasc27-freeze2` (24 Nov: job 1 gate + purif 18:54 UTC, job 2 accuracy/bs/gauss/emu/fma 19:46 UTC, repeat 20:49 UTC); source of the instruction counts |
+| RTX PRO 6000 Blackwell Server Edition | AWS EC2 g7e.2xlarge (us-east-2c), Deep Learning Base AMI ami-00190236a21f16738, Intel Xeon Platinum 8559C (8 vCPU), dedicated single GPU, 600 W limit | 595.91.07 | passed on `pasc27-freeze2` (26 Nov 21:09 UTC, `run_frozen.sh` all 7 sections) except the 4 Nsight steps (`ERR_NVGPUCTRPERM`, as on the L40S); instruction counts stay from Stravinsky. FP32:FP64 = 64:1. Files: `results/aws_g7e/` |
 | L40S 48 GB | AWS EC2 g6e.2xlarge (us-east-2b), Deep Learning Base AMI ami-00190236a21f16738, Apptainer 1.5.5 | 595.91.07 | passed on `pasc27-freeze2` (26 Nov 04:17 UTC) except the Nsight step: no GPU performance-counter access on the instance (`ERR_NVGPUCTRPERM`), so no instruction counts on the L40S |
 
 ## Defaults at the freeze

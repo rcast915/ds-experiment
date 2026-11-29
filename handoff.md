@@ -74,6 +74,175 @@ access". Reviewer note: `results/aws_g7e/REVIEWER_NOTE_G7e.md` (Ray's voice).
 runs needed for PASC27. Post-paper only: fix stale "reverts to f32" comments
 (pass header line 42, plugin 224-228; new tag). <<<**
 
+**>>> STATE AT 29 Nov: compile-time scripts + FREEZE.md (H100 65170 and
+Stravinsky rows now "passed") + handoff COMMITTED AND PUSHED to `main`. Next:
+Ray runs `DS_JOB_SCRIPT=tests/run_compile_time.sh` on the G7e (steps below,
+"G7e compile-time run", from step 1). Short H100 test (range + accuracy,
+normal and pair mode) still not submitted. <<<**
+
+**>>> STATE AT 28 Nov (evening): reviewer sent a NEW test list (below).
+Compile-time benchmark PASSED on the H100 (job 67576, all checks OK). Next:
+commit + push `tests/bench_compile_time.py` and `tests/run_compile_time.sh`
+to `main` → Ray runs it on the AWS G7e (steps below, "G7e compile-time run")
+→ put G7e numbers into the compile-time answer (below) → send. Reviewer note
+`results/REVIEWER_NOTE_28Nov.md` drafted, not sent; its compile-time paragraph
+is superseded by the answer drafted in chat (below). NOTHING committed yet
+(scripts, FREEZE.md, handoff.md). <<<**
+
+**28 Nov, reviewer's new test list (pasted by Ray):**
+1. **Required — compile time on the Blackwell (G7e):** native and DS,
+   Black-Scholes and purification n = 4096, fresh process each time, cache
+   off, the pass's own time separately if possible.
+2. Optional — PyTorch/XLA check (Ray's weekend plan): does the frozen plugin
+   load, does the program arrive at StableHLO 1.16.3 under strict mode, does
+   the error match JAX? Decides whether the abstract names a second frontend.
+3. Optional — L40S probe for Figure 3: per-iterate emulation times, same
+   script as the other two GPUs.
+4. Lookup (no run): did the frozen runs use XLA's default preallocation?
+
+**Status of each:**
+- **(1) Scripts written, not yet committed:** `tests/bench_compile_time.py` +
+  job wrapper `tests/run_compile_time.sh` (post-tag measurement scripts;
+  plugin/pass unchanged). Configs: BS 16M native (`DS_BYPASS=1`) / DS;
+  purif 4096 native / DS (`DS_MATMUL=ds`) / DS auto; DS runs under
+  `DS_STRICT=1`. Each compile = fresh Python process, `jax_enable_compilation_cache`
+  False, `CUDA_CACHE_DISABLE=1`, `lower(ShapeDtypeStruct)` then `.compile()`
+  (no data, no execution); times init (import + `jax.devices()`), lower,
+  compile, process wall separately; `COMPILE_REPS` (default 5) processes per
+  config. **Pass's own time:** the plugin runs `mlir-ds-opt` via posix_spawn
+  (`ds_pjrt_plugin.cpp:61-86`, pipeline 232-233), so the script reruns the
+  exact argv standalone on the same input (JAX module serialized at 1.16.3
+  with `_jax.mlir.serialize_portable_artifact`, as `ds_ir.py` does), with
+  `DS_GEMM_KERNEL_AVAILABLE=1 DS_EMU_GEMM_AVAILABLE=1` (the plugin sets these);
+  input/output byte sizes are checked against the plugin's
+  "transformed A -> B bytes" line (MATCH/MISMATCH), plus one `--mlir-timing`
+  run for the per-pass breakdown. `check_pipeline()` aborts if the plugin's
+  pipeline string differs from the script's copy. Output:
+  `results/compile_time_<gpu>_<label>.txt`; exits non-zero on any problem.
+  - H100 trial: **job 67573** (`DS_JOB_SCRIPT=tests/run_compile_time.sh sbatch
+    --job-name=ds-compile --account=punakha_partner_sdriver --partition=dgx
+    --qos=punakha_dgx2_general --gres=gpu:1 --time=1:00:00 submit_apptainer.sh`,
+    8 CPUs = G7e's 8 vCPU). Log `logs/output/ds_67573.out`. Untested before
+    submission: the `serialize_portable_artifact` call on `lowered.as_text()`
+    and the size match — check these first.
+  - G7e: Ray runs `DS_JOB_SCRIPT=tests/run_compile_time.sh` through his runner
+    (needs this pushed to `main` first). Compile time is CPU-bound: record the
+    CPU (the script prints it); H100 node CPU ≠ G7e Xeon 8559C.
+- **(2) PyTorch/XLA: not started.** The image has no torch / torch_xla
+  (Dockerfile). Needs a torch_xla build whose PJRT C API is compatible with the
+  image's JAX 0.12.1 CUDA plugin — not a quick check. Ray to decide after (1).
+- **(3) L40S probe: no new code.** On the g6e: `DS_JOB_SCRIPT=tests/run_probe_emu.sh`
+  (same as H100 67297). Needs the instance restarted (Ray).
+- **(4) Answered (not yet sent to the reviewer):** frozen timing runs used XLA's
+  default preallocation (75% of GPU memory). Nothing in `run_frozen.sh`, the
+  image, `ds_setup.sh` or the submit scripts sets `XLA_PYTHON_CLIENT_*`. Only
+  two memory measurements turn it off, each in its own process:
+  `bench_matmul_backends.py` "mem" column and `probe_emu_data.py` MB column
+  (`XLA_PYTHON_CLIENT_PREALLOCATE=false`, `ALLOCATOR=platform`). Consistent
+  with the Stravinsky pitfall in §6 ("XLA reserves 75% of the GPU per process").
+
+**67573 result (H100, 9 min, FAILED on the script's own check only):** timings
+fine — compile s, median of 5: BS 16M native 0.19 / DS 2.65 (+2.46);
+purif 4096 native 1.95 / DS 4.76 (+2.81) / DS auto 5.22 (+3.28); init ~0.57,
+lower 0.03/0.07; pass alone 0.02 (BS) / 0.09–0.10 (purif) s, so the DS extra
+is almost all XLA compiling the bigger program. Host CPU Xeon Platinum 8480C,
+8 cores. **Check failed:** re-serializing `lowered.as_text()` at 1.16.3 does
+NOT give the plugin's input (BS 2460 vs plugin 3773 bytes; purif 18443 vs
+13016), so the standalone pass ran on different bytes. **Fixed:** the script
+now captures the plugin's own `/tmp/ds_in_*` / `/tmp/ds_out_*` during one
+extra untimed DS compile (inotify from the parent; the files live until the
+compile call returns), checks them against the logged sizes, and requires the
+standalone output to be byte-identical to the plugin's. Resubmitted as
+**job 67576**. If 67576 passes → push to `main`, Ray runs it on the G7e.
+
+**67576 result (H100, 9 min 22 s, COMPLETED, `[compile_time] OK`):**
+`results/compile_time_NVIDIA-H100-80GB-HBM3_67576.txt`. Compile s, median of 5
+(min–max): BS 16M native 0.189 / DS 2.652 (+2.46, 14.1x); purif 4096 native
+1.945 / DS 4.663 (+2.72, 2.4x) / DS auto 5.155 (+3.21, 2.65x). Init ~0.59,
+lower 0.028 (BS) / 0.067 (purif). Pass alone on the plugin's captured input:
+BS 0.025 s (3773 -> 38464 bytes), purif DS 0.096 s (13016 -> 165867), auto
+0.101 s (13016 -> 170019); sizes match the plugin log and outputs are
+byte-identical to the plugin's. `--mlir-timing`: DsTransformPass ~30%, VHLO
+re-serialization ~40% of the pass's time. So the pass is ~1–3% of the DS extra;
+the rest is XLA compiling a ~10x larger module. Ran with uncommitted
+FREEZE.md/handoff.md (header says `-dirty`); commit before the G7e run so its
+header is clean. Host CPU Xeon 8480C (not the G7e's 8559C).
+
+**G7e compile-time run (28 Nov, written for Ray; not yet run):**
+0. First, on punakha: commit + push `tests/bench_compile_time.py`,
+   `tests/run_compile_time.sh` (+ FREEZE.md/handoff.md, so the header isn't
+   `-dirty`) to `main`.
+1. Start the g7e.2xlarge, ssh in, `cd ds_experiment && git fetch && git checkout main && git pull`
+   (`pjrt_plugin/`, `stablehlo_pass/` unchanged from `pasc27-freeze2`).
+2. Either Ray's runner, one job, checkout `main`,
+   `DS_JOB_SCRIPT=tests/run_compile_time.sh`, no extra env; or directly:
+   `mkdir -p logs/output && DS_JOB_SCRIPT=tests/run_compile_time.sh setsid nohup bash submit_apptainer.sh > logs/output/compile_aws_g7e.out 2>&1 < /dev/null &`
+   (pinned digest c15f74db…; ~9 min + image pull; label = `manual` without Slurm).
+3. Check: log ends `[compile_time] OK`; results file
+   `results/compile_time_NVIDIA-RTX-PRO-6000-Blackwell-Server-Edition_<label>.txt`
+   shows `CPU: ... Xeon(R) Platinum 8559C, 8 cores`, `Commit:` without
+   `-dirty`, three "output byte-identical to the plugin's" lines.
+4. Copy results file + log + that run's `*_gpulog*` into `results/aws_g7e/`;
+   stop the instance. On failure the script names the check; send the log.
+
+**Compile-time answer to the reviewer, drafted in chat 28 Nov (Ray's voice;
+H100 67576 numbers as a preview; replace with G7e numbers when they arrive,
+or keep both):**
+
+> **Compile time.** I've run the compile-time benchmark on the H100 as a check
+> of the script. It passed all its checks, and the G7e run is next. I'll send
+> those numbers as soon as I have them. The H100 numbers are below so you can
+> see the format and the overall picture. Compiling runs on the CPU, so the G7e
+> numbers may differ in absolute terms: the H100 node has a Xeon Platinum 8480C
+> (8 cores used) and the G7e has a Xeon Platinum 8559C (8 vCPU).
+>
+> Setup: Black-Scholes at 16M options and purification at n = 4096 (25
+> iterations, unrolled), the same code as the frozen benchmarks. Native f64 is
+> the plugin with the pass bypassed (the baseline in all frozen runs); DS is
+> the pass on under strict mode, so a fallback aborts instead of being timed as
+> DS. For purification I time both the DS matmul kernel and the default `auto`
+> rule. Every compile is a fresh process, JAX's persistent compilation cache
+> off, CUDA driver JIT cache disabled; nothing executed, only lower + compile;
+> 5 processes per configuration, median reported.
+>
+> | | native | DS | DS minus native |
+> |---|---|---|---|
+> | Black-Scholes, 16M | 0.19 s | 2.65 s | +2.46 s |
+> | Purification, 4096, DS kernel | 1.95 s | 4.66 s | +2.72 s |
+> | Purification, 4096, `auto` | 1.95 s | 5.16 s | +3.21 s |
+>
+> Backend start-up (~0.6 s) and lowering (0.03–0.07 s) are the same with and
+> without DS; min–max over the 5 runs is within a few percent of the median.
+>
+> **The pass's own time.** The plugin runs the pass as a separate program, so I
+> captured the exact input the plugin passed to it during a real compile, ran
+> the same command on that input by itself, and checked its output was
+> byte-identical to the plugin's. The pass takes 0.025 s for Black-Scholes and
+> 0.10 s for purification; MLIR's timing puts ~30% of that in the DS rewrite
+> and ~40% in re-serializing the result.
+>
+> So the pass is only 1–3% of the extra compile time. The rest is XLA compiling
+> a bigger program: the DS transform makes the module ~10x larger
+> (Black-Scholes 3.8 KB → 38 KB, purification 13 KB → 166–170 KB). That's why
+> Black-Scholes is 14x native in relative terms but only 2.5 s absolute: its
+> native compile is very short. For purification the extra is 2.4–2.65x native.
+> In every case it's a one-time cost of a few seconds per program.
+
+**Not done 28 Nov:** the short H100 test (range test + accuracy tests, normal
+and pair mode) Ray mentioned earlier in the session was never submitted; ask
+Ray whether it's still wanted.
+
+**Reply to the reviewer drafted 28 Nov (Ray's voice):**
+`results/REVIEWER_NOTE_28Nov.md`. It describes the compile-time method (no
+numbers yet), says PyTorch/XLA isn't started and the abstract should name JAX
+only until it's done, says the L40S probe needs the instance restarted, and
+answers the preallocation question. Ray hasn't confirmed sending it yet.
+
+**Loose ends noticed 28 Nov:** `FREEZE.md` G7e row is uncommitted, and its H100
+(65170) and Stravinsky rows still say "pending" although those runs passed.
+Results from H100 jobs 65170–67297, `results/aws_g7e/`, `aws_l40s/`,
+`reviewer_figures/` are untracked (`git status` shows them as `??`, not ignored).
+
 **26 Nov (late), repo cleanup (Ray's request; paper artifact).**
 - **Artifact = separate repo `../ds-experiment-artifact`** (1 commit `b842677`, tag
   `pasc27-artifact`, author racast915@gmail.com; pushed 26 Nov to the PRIVATE
