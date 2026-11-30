@@ -55,7 +55,9 @@ OPT_BINARY   = PROJECT_ROOT / "stablehlo_pass" / "build" / "mlir-ds-opt"
 
 ITERS       = 25
 WARMUP_REPS = 2
-BENCH_REPS  = 5
+BENCH_REPS  = int(os.environ.get("PURIF_REPS", "5"))
+SPREAD_OUT  = os.environ.get("DS_SPREAD_OUT")   # append per-call times (JSON lines) here
+ONLY_MODES  = os.environ.get("PURIF_MODES")     # comma-separated labels, e.g. "f64,DS,DS auto"
 LATTICES    = [32, 46, 64]          # n = 1024, 2116, 4096
 
 
@@ -127,7 +129,7 @@ for _ in range(reps):
     out.block_until_ready()
     times.append(time.perf_counter() - t0)
 np.save(out_path, np.asarray(out, dtype=np.float64))
-print("RESULT " + json.dumps({"median": float(np.median(times))}))
+print("RESULT " + json.dumps({"median": float(np.median(times)), "times_ms": [x * 1e3 for x in times]}))
 """
 
 # Lower the same purify() for a small f64 problem on CPU and run the pass with
@@ -249,12 +251,18 @@ def main():
             print("  " + "-" * 92)
             base = None
             for label, dtype, bypass, extra in MODES:
+                if ONLY_MODES and label not in ONLY_MODES.split(","):
+                    continue
                 out_path = os.path.join(tmp, f"out_{L}_{label.replace(' ', '_')}.npy")
                 r = run_mode(dtype, bypass, extra, in_path, out_path)
                 if r is None:
                     print(f"  {label:<10} {'ERR':>10}")
                     continue
                 ms = r["median"] * 1000
+                if SPREAD_OUT:
+                    with open(SPREAD_OUT, "a") as fh:
+                        fh.write(json.dumps({"bench": "purification", "config": f"{label} n={n}",
+                                             "times_ms": r["times_ms"]}) + "\n")
                 if label == "f64":
                     base = ms
                 m = metrics(np.load(out_path), H, ne, P_exact, E_exact)

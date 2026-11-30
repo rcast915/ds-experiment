@@ -38,7 +38,9 @@ BACKENDS = [("native", {"DS_BYPASS": "1"}),
 ONLY = os.environ.get("DS_MM_BACKENDS")          # e.g. "native,emu": run only these
 if ONLY:
     BACKENDS = [b for b in BACKENDS if b[0] in ONLY.split(",")]
-WARMUP, REPS = 5, 20            # n <= 8192; above it 1 warm-up and 3 calls (minutes per call natively)
+WARMUP, REPS = 5, int(os.environ.get("DS_MM_REPS", "20"))   # n <= 8192; above it 1 warm-up and 3 calls (minutes per call natively)
+MEASURE_MEM = os.environ.get("DS_MM_MEM", "1") != "0"     # DS_MM_MEM=0 skips the memory runs
+SPREAD_OUT = os.environ.get("DS_SPREAD_OUT")             # append per-call times (JSON lines) here
 
 CHILD = r"""
 import ctypes, json, os, sys, time
@@ -81,6 +83,7 @@ rows = min(n, 256)
 y = np.asarray(f(A, B)[:rows])
 ref = a[:rows] @ b
 print(json.dumps({"ms": float(np.median(t)) * 1e3, "min_ms": float(np.min(t)) * 1e3,
+                  "times_ms": [x * 1e3 for x in t],
                   "err": float(np.linalg.norm(y - ref) / np.linalg.norm(ref))}))
 """
 
@@ -111,7 +114,11 @@ def main():
         cells, times = [], {}
         for name, env in BACKENDS:
             d, err = run(n, env, "time")
-            m, _ = run(n, env, "mem")
+            m, _ = run(n, env, "mem") if MEASURE_MEM else (None, "")
+            if d is not None and SPREAD_OUT:
+                with open(SPREAD_OUT, "a") as fh:
+                    fh.write(json.dumps({"bench": "matmul", "config": f"{name} n={n}",
+                                         "times_ms": d["times_ms"]}) + "\n")
             if name == "emu" and registered is None:
                 registered = "emulated DGEMM (cuBLAS) registered" in err
             if d is None:

@@ -80,6 +80,62 @@ Ray runs `DS_JOB_SCRIPT=tests/run_compile_time.sh` on the G7e (steps below,
 "G7e compile-time run", from step 1). Short H100 test (range + accuracy,
 normal and pair mode) still not submitted. <<<**
 
+**>>> 29 Nov (night), names for the paper: repo RENAMED (done) from
+`ds-experiment-artifact` to **`xla-double-single`** → `https://github.com/rcast915/xla-double-single`,
+tag `pasc27-artifact` (still private; Lauter/UTEP release + LICENSE first). Container
+name KEPT: `rcast915/ds-experiment:cuda13`, digest sha256:c15f74db… (results metadata
+names it). Local clone stays at `../ds-experiment-artifact`; remote already set to
+`git remote set-url origin https://github.com/rcast915/xla-double-single.git` there.
+Artifact still lacks compile-time scripts/results, L40S probe and L40S 12288/16384
+sweep; add them and move the tag before going public. <<<**
+
+**>>> 29 Nov (night), pending on AWS (Ray): (1) G7e compile-time with autotuning
+off, label `noat` (`SLURM_JOB_ID=noat`, `XLA_FLAGS=--xla_gpu_autotune_level=0`,
+COMPILE_REPS=3); (2) L40S matmul sweep at 12288 16384 for Fig 2 (L40S frozen
+sweep stopped at the default 8192; G7e ran to 16384): on the g6e
+`git checkout pasc27-freeze2` (bench_matmul_backends.py / run_frozen.sh /
+submit_blackwell.sh unchanged since the tag), `FROZEN_SECTIONS=emu
+DS_EMU_SIZES="12288 16384" DS_JOB_SCRIPT=tests/run_frozen.sh setsid nohup bash
+submit_blackwell.sh`. L40S emu/native 4096 2.65x, 8192 4.66x; ds/emu crossover
+already measured between 4096 and 8192. L40S sweep mem column reads 12 MB at
+every size too (same preallocation issue as the probe). <<<**
+
+**>>> 29 Nov (night), H100 job 67889 DONE (`XLA_FLAGS=--xla_gpu_autotune_level=0`,
+COMPILE_REPS=3, `[compile_time] OK`, `results/compile_time_NVIDIA-H100-80GB-HBM3_67889.txt`).
+Compile s vs 67576 (autotune on): purif native 1.945 -> **1.061** (-0.88 s);
+BS native 0.189 -> 0.187; BS DS 2.652 -> 2.582; purif DS 4.663 -> 4.474; auto
+5.155 -> 4.901. So autotuning costs ~0.9 s of native purif on the H100 and
+almost nothing elsewhere: consistent with the G7e 36 s being f64 GEMM
+autotuning (0.9 s x (78 ms / 2.4 ms per GEMM) ~ 29 s). Direct check = same
+flag on the G7e (optional, ~9 min). Results file does not record XLA_FLAGS;
+the job's sbatch --export did. <<<**
+
+**>>> 29 Nov (night), L40S probe checks (Fig 3 now has L40S emu + native lines):
+(a) probe commit ca5d333 = freeze2+8: `git diff pasc27-freeze2 ca5d333` touches NO
+file in stablehlo_pass/ pjrt_plugin/ cpp/ ds_setup.sh Dockerfile; only tests/
+(probe_emu_data.py: sparsity cases + MB column), results, docs. Same image digest.
+(b) power cap 19:50:43–19:51:00 = the DS timing child at n = 4096 (last backend;
+process boundaries from gpulog memory.used: native 19:47:58–19:48:59, emu
+19:49:01–49, emu-eager 19:49:52–19:50:40, ds 19:50:42–19:51:00 at ~264 W). Fig 3's
+L40S lines (native, emu) are not affected. (c) L40S MB = 12 explained: every
+memory child ran with the 75% pool preallocated (34.5 GB in gpulog; H100 67297
+mem children ~0.5 GB), so cudaMemGetInfo saw nothing; why the
+PREALLOCATE=false env didn't take on the g6e is unknown. Column stays out. <<<**
+
+**>>> STATE AT 29 Nov (later): Ray ran both on AWS; files in `results/aws_g7e/`
+(compile_time_..._manual.txt, compile_aws_g7e.out, gpulog) and `results/aws_l40s/`
+(probe_emu_..._1129-1943.txt, probe_aws_l40s.out, gpulog). Both clean (OK, no
+-dirty). G7e compile s (median of 5): BS native 0.158 / DS 3.044 (+2.89);
+purif native **36.24** / DS 3.98 / DS auto 4.19; pass alone 0.034 / 0.086 /
+0.089 s, byte-identical. **Native purif 36 s = suspected XLA GEMM autotuning
+running the f64 GEMM on a 64:1 FP64 GPU (~78 ms per 4096 GEMM per probe);
+GPU was under load during a compile-only job.** Test: H100 job **67889**
+(`XLA_FLAGS=--xla_gpu_autotune_level=0`, COMPILE_REPS=3); if native purif
+drops well below 1.95 s, the cause is confirmed. L40S probe: timings consistent
+(4096: native 119.8 ms, emu 45–48 / 170.5 ms with 3.79x, DS 31–36 ms), but its
+MB column is 12 MB for every backend at both n (H100/G7e: native 68, emu-eager
+~1316) — not usable as is. <<<**
+
 **>>> STATE AT 28 Nov (evening): reviewer sent a NEW test list (below).
 Compile-time benchmark PASSED on the H100 (job 67576, all checks OK). Next:
 commit + push `tests/bench_compile_time.py` and `tests/run_compile_time.sh`
@@ -246,7 +302,7 @@ Results from H100 jobs 65170–67297, `results/aws_g7e/`, `aws_l40s/`,
 **26 Nov (late), repo cleanup (Ray's request; paper artifact).**
 - **Artifact = separate repo `../ds-experiment-artifact`** (1 commit `b842677`, tag
   `pasc27-artifact`, author racast915@gmail.com; pushed 26 Nov to the PRIVATE
-  repo github.com/rcast915/ds-experiment-artifact). Code = `git archive
+  repo github.com/rcast915/ds-experiment-artifact; **renamed 29 Nov to `xla-double-single`, remote updated** → github.com/rcast915/xla-double-single). Code = `git archive
   pasc27-freeze2`, verified byte-identical for `stablehlo_pass/ pjrt_plugin/ cpp/`,
   plus the 8 post-tag measurement scripts. Prototypes, handoffs and dev-only
   scripts left out. Results are curated per system: `results/{h100,

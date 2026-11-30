@@ -33,9 +33,10 @@ PROJECT_ROOT = TESTS_DIR.parent
 PLUGIN_SO    = PROJECT_ROOT / "pjrt_plugin" / "build" / "libds_pjrt_plugin.so"
 
 WARMUP_REPS = 5
-BENCH_REPS  = 30
+BENCH_REPS  = int(os.environ.get("BS_REPS", "30"))
+SPREAD_OUT  = os.environ.get("DS_SPREAD_OUT")   # append per-call times (JSON lines) here
 
-BATCH_SIZES = [1_024, 65_536, 1_048_576, 16_777_216]
+BATCH_SIZES = [int(x) for x in os.environ.get("BS_SIZES", "").split()] or [1_024, 65_536, 1_048_576, 16_777_216]
 
 
 # ── Subprocess benchmark payload ──────────────────────────────────────────────
@@ -118,6 +119,7 @@ priced = truth > 1e-3   # relative error is meaningless for ~zero prices
 print(json.dumps({
     "n":           n,
     "median":      float(np.median(times)),
+    "times_ms":    [x * 1e3 for x in times],
     "max_abs_err": float(abs_err.max()),
     "max_rel_err": float((abs_err[priced] / truth[priced]).max()),
     "nan_count":   int(np.isnan(got).sum()),
@@ -185,6 +187,12 @@ if __name__ == "__main__":
         f64 = run_bench(n, "float64", bypass=True)
         ds  = run_bench(n, "float64", bypass=False)
         f32 = run_bench(n, "float32", bypass=True)
+        if SPREAD_OUT:
+            with open(SPREAD_OUT, "a") as fh:
+                for lbl, d in (("f64", f64), ("DS", ds), ("f32", f32)):
+                    if d:
+                        fh.write(json.dumps({"bench": "blackscholes", "config": f"{lbl} n={n}",
+                                             "times_ms": d["times_ms"]}) + "\n")
         speedup = (f"{f64['median'] / ds['median']:>7.2f}×"
                    if f64 and ds and ds["median"] > 0 else f"{'ERR':>8}")
         print(f"  {n:>12,}  {fmt_ms(f64)}  {fmt_ms(ds)}  {fmt_ms(f32)}  "
